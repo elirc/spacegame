@@ -22,19 +22,23 @@ model User {
   role          String    @default("USER") // USER | ADMIN (Doc 05 §4)
   bannedAt      DateTime?
   banReason     String?
+  lastWorldId   String? // active world context for multi-world users
   createdAt     DateTime  @default(now())
   players       Player[]
 }
 
 model World {
-  id        String     @id @default(uuid())
+  id        String   @id @default(uuid())
   name      String
-  speed     Float      @default(1.0)
-  size      Int        @default(500)
-  startedAt DateTime   @default(now())
+  speed     Float    @default(1.0)
+  size      Int      @default(500)
+  status    String   @default("OPEN") // OPEN | CLOSED | ARCHIVED (Doc 05 §2)
+  startedAt DateTime @default(now())
   players   Player[]
   villages  Village[]
   alliances Alliance[]
+  events    Event[]
+  messages  WorldMessage[]
 }
 
 model Player {
@@ -84,13 +88,16 @@ model Village {
   iron               Float    @default(400)
   resourcesUpdatedAt DateTime @default(now())
 
-  buildings   Building[]
-  buildQueue  BuildQueueItem[]
-  trainQueue  TrainQueueItem[]
-  units       VillageUnit[]    @relation("garrison")
-  supportSent VillageUnit[]    @relation("supportOrigin")
-  commandsOut Command[]        @relation("origin")
-  commandsIn  Command[]        @relation("target")
+  buildings    Building[]
+  buildQueue   BuildQueueItem[]
+  trainQueue   TrainQueueItem[]
+  units        VillageUnit[]    @relation("garrison")
+  supportSent  VillageUnit[]    @relation("supportOrigin")
+  commandsOut  Command[]        @relation("origin")
+  commandsIn   Command[]        @relation("target")
+  tradeOffers  TradeOffer[]
+  shipmentsOut TradeShipment[]  @relation("shipmentFrom")
+  shipmentsIn  TradeShipment[]  @relation("shipmentTo")
 
   @@unique([worldId, x, y])
   @@index([worldId, playerId])
@@ -244,4 +251,102 @@ model NewsCard {
   title     String
   body      String
   createdAt DateTime @default(now())
+}
+
+// ── Trading system ───────────────────────────────────────────────────────────
+
+model TradeOffer {
+  id        String   @id @default(uuid())
+  worldId   String
+  village   Village  @relation(fields: [villageId], references: [id])
+  villageId String // offering village; the offered resources are escrowed
+  offerWood Int      @default(0)
+  offerClay Int      @default(0)
+  offerIron Int      @default(0)
+  askWood   Int      @default(0)
+  askClay   Int      @default(0)
+  askIron   Int      @default(0)
+  status    String   @default("OPEN") // OPEN | ACCEPTED | CANCELLED
+  createdAt DateTime @default(now())
+
+  @@index([worldId, status, createdAt(sort: Desc)])
+}
+
+model TradeShipment {
+  id            String   @id @default(uuid())
+  fromVillage   Village  @relation("shipmentFrom", fields: [fromVillageId], references: [id])
+  fromVillageId String
+  toVillage     Village  @relation("shipmentTo", fields: [toVillageId], references: [id])
+  toVillageId   String
+  /// village whose merchants carry this shipment (they must come home)
+  homeVillageId String
+  merchantCount Int
+  wood          Float    @default(0)
+  clay          Float    @default(0)
+  iron          Float    @default(0)
+  status        String   @default("MARCHING") // MARCHING | RETURNING | DONE
+  departedAt    DateTime @default(now())
+  arrivesAt     DateTime
+  jobId         String
+
+  @@index([homeVillageId, status])
+  @@index([status, arrivesAt])
+}
+
+// ── Events & competitions ────────────────────────────────────────────────────
+
+model Event {
+  id        String   @id @default(uuid())
+  world     World    @relation(fields: [worldId], references: [id])
+  worldId   String
+  type      String // LOOT_RACE | BARB_HUNT | POINTS_SPRINT
+  title     String
+  startsAt  DateTime
+  endsAt    DateTime
+  status    String   @default("SCHEDULED") // SCHEDULED | ACTIVE | FINISHED
+  prizeWood Int      @default(0)
+  prizeClay Int      @default(0)
+  prizeIron Int      @default(0)
+  createdAt DateTime @default(now())
+  scores    EventScore[]
+
+  @@index([worldId, status, endsAt])
+}
+
+model EventScore {
+  id       String @id @default(uuid())
+  event    Event  @relation(fields: [eventId], references: [id])
+  eventId  String
+  playerId String
+  score    Float  @default(0)
+  /// POINTS_SPRINT: player points snapshot at event start
+  baseline Float  @default(0)
+
+  @@unique([eventId, playerId])
+  @@index([eventId, score(sort: Desc)])
+}
+
+/// Permanent achievements shown on public profiles (event wins etc.)
+model PlayerBadge {
+  id        String   @id @default(uuid())
+  playerId  String
+  kind      String
+  label     String
+  createdAt DateTime @default(now())
+
+  @@index([playerId])
+}
+
+// ── World (public) chat ──────────────────────────────────────────────────────
+
+model WorldMessage {
+  id        String    @id @default(uuid())
+  world     World     @relation(fields: [worldId], references: [id])
+  worldId   String
+  playerId  String
+  body      String
+  deletedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([worldId, createdAt(sort: Desc)])
 }

@@ -19,8 +19,27 @@ export const BUILDING_TYPES = [
   "BARRACKS",
   "WALL",
   "ACADEMY",
+  "MARKET",
 ] as const;
 export type BuildingType = (typeof BUILDING_TYPES)[number];
+
+export const EVENT_TYPES = ["LOOT_RACE", "BARB_HUNT", "POINTS_SPRINT"] as const;
+export type EventType = (typeof EVENT_TYPES)[number];
+
+export const EVENT_LABELS: Record<EventType, { title: string; description: string }> = {
+  LOOT_RACE: {
+    title: "🎒 Loot Race",
+    description: "Plunder the most resources from raids while the event runs.",
+  },
+  BARB_HUNT: {
+    title: "🏹 Barbarian Hunt",
+    description: "Win the most attacks against barbarian villages.",
+  },
+  POINTS_SPRINT: {
+    title: "🏗️ Points Sprint",
+    description: "Gain the most points (building growth) during the event.",
+  },
+};
 
 export const UNIT_TYPES = [
   "SPEAR",

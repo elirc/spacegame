@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { BUILDING_TYPES, COMMAND_KINDS, UNIT_TYPES } from "../types";
+import { BUILDING_TYPES, COMMAND_KINDS, EVENT_TYPES, UNIT_TYPES } from "../types";
 
 // ── Auth ─────────────────────────────────────────────────────────────────────
 
@@ -7,6 +7,7 @@ export const registerSchema = z.object({
   email: z.string().email(),
   password: z.string().min(8).max(128),
   playerName: z.string().min(3).max(20).regex(/^[a-zA-Z0-9_ ]+$/),
+  worldId: z.string().uuid().optional(), // omitted = newest open world
 });
 export type RegisterBody = z.infer<typeof registerSchema>;
 
@@ -98,6 +99,55 @@ export const memberRoleSchema = z.object({ role: z.enum(["LEADER", "OFFICER", "M
 export const allianceMessageSchema = z.object({ body: z.string().min(1).max(500) });
 
 export const shareAttacksSchema = z.object({ shareIncomingAttacks: z.boolean() });
+
+// ── Worlds ───────────────────────────────────────────────────────────────────
+
+export const joinWorldSchema = z.object({
+  playerName: z.string().min(3).max(20).regex(/^[a-zA-Z0-9_ ]+$/),
+});
+
+// ── Market / trading ─────────────────────────────────────────────────────────
+
+const resourceAmounts = z.object({
+  wood: z.number().int().min(0).max(1_000_000).default(0),
+  clay: z.number().int().min(0).max(1_000_000).default(0),
+  iron: z.number().int().min(0).max(1_000_000).default(0),
+});
+
+export const createOfferSchema = z.object({
+  offer: resourceAmounts,
+  ask: resourceAmounts,
+});
+
+export const acceptOfferSchema = z.object({
+  villageId: z.string().uuid(), // accepting village (pays the ask)
+});
+
+export const sendResourcesSchema = z.object({
+  targetVillageId: z.string().uuid(),
+  wood: z.number().int().min(0).max(1_000_000).default(0),
+  clay: z.number().int().min(0).max(1_000_000).default(0),
+  iron: z.number().int().min(0).max(1_000_000).default(0),
+});
+
+// ── Events / world chat ──────────────────────────────────────────────────────
+
+export const worldMessageSchema = z.object({ body: z.string().min(1).max(500) });
+
+export const adminCreateEventSchema = z.object({
+  type: z.enum(EVENT_TYPES),
+  startsInMinutes: z.number().int().min(0).max(60 * 24 * 30).default(5),
+  durationHours: z.number().int().min(1).max(24 * 14).default(48),
+  prizeWood: z.number().int().min(0).default(20000),
+  prizeClay: z.number().int().min(0).default(20000),
+  prizeIron: z.number().int().min(0).default(20000),
+});
+
+export const adminCreateWorldSchema = z.object({
+  name: z.string().min(3).max(40),
+  speed: z.number().min(0.1).max(10).default(1),
+  size: z.number().int().min(100).max(1000).default(500),
+});
 
 // ── Admin (Doc 05 §4) ────────────────────────────────────────────────────────
 

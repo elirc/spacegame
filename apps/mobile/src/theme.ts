@@ -39,6 +39,7 @@ export const BUILDING_EMOJI: Record<string, string> = {
   BARRACKS: "🛡️",
   WALL: "🧿",
   ACADEMY: "🎓",
+  MARKET: "⚖️",
 };
 
 export const BUILDING_NAMES: Record<string, string> = {
@@ -51,6 +52,7 @@ export const BUILDING_NAMES: Record<string, string> = {
   BARRACKS: "Barracks",
   WALL: "Wall",
   ACADEMY: "Academy",
+  MARKET: "Market",
 };
 
 export const UNIT_NAMES: Record<string, string> = {

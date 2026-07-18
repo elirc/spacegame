@@ -175,6 +175,9 @@ export default function VillageScreen() {
           <View style={{ flex: 1 }}>
             <Button title="Rally point" onPress={() => router.push("/(game)/village/rally")} />
           </View>
+          <View style={{ flex: 1 }}>
+            <Button title="⚖️ Market" onPress={() => router.push("/(game)/village/market")} />
+          </View>
         </View>
       </Card>
 

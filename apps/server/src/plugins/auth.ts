@@ -8,8 +8,20 @@ declare module "fastify" {
     userId: string;
     userRole: string;
     playerId: string;
+    worldId: string;
     premiumUntil: Date | null;
   }
+}
+
+/** Pick the player for the user's active world (lastWorldId), else any. */
+export async function resolveActivePlayer(userId: string, lastWorldId: string | null) {
+  const players = await prisma.player.findMany({
+    where: { userId },
+    select: { id: true, worldId: true },
+    orderBy: { protectionUntil: "desc" }, // newest membership first as fallback
+  });
+  if (players.length === 0) return null;
+  return players.find((p) => p.worldId === lastWorldId) ?? players[0];
 }
 
 /** preHandler: verify JWT, load the player, reject banned users. */
@@ -21,18 +33,16 @@ export async function authenticate(req: FastifyRequest, reply: FastifyReply) {
     const payload = verifyAccessToken(token);
     const user = await prisma.user.findUnique({
       where: { id: payload.sub },
-      select: { id: true, role: true, bannedAt: true, premiumUntil: true },
+      select: { id: true, role: true, bannedAt: true, premiumUntil: true, lastWorldId: true },
     });
     if (!user) return reply.code(401).send({ code: "UNAUTHORIZED", message: "Unknown user" });
     if (user.bannedAt) return reply.code(403).send({ code: "BANNED", message: "Account banned" });
-    const player = await prisma.player.findFirst({
-      where: { userId: user.id },
-      select: { id: true },
-    });
+    const player = await resolveActivePlayer(user.id, user.lastWorldId);
     if (!player) return reply.code(401).send({ code: "NO_PLAYER", message: "No player in this world" });
     req.userId = user.id;
     req.userRole = user.role;
     req.playerId = player.id;
+    req.worldId = player.worldId;
     req.premiumUntil = user.premiumUntil;
   } catch {
     return reply.code(401).send({ code: "UNAUTHORIZED", message: "Invalid token" });

@@ -119,6 +119,74 @@ export interface RankingRow {
   villages?: number;
 }
 
+export interface WorldRow {
+  id: string;
+  name: string;
+  speed: number;
+  size: number;
+  status: string;
+  startedAt: string;
+  players: number;
+  joined: boolean;
+  active: boolean;
+}
+
+export interface MarketView {
+  marketLevel: number;
+  merchantsFree: number;
+  merchantsTotal: number;
+  merchantCarry: number;
+  myOffers: Array<{
+    id: string;
+    offerWood: number; offerClay: number; offerIron: number;
+    askWood: number; askClay: number; askIron: number;
+  }>;
+  shipmentsOut: Array<{
+    id: string; status: string; arrivesAt: string; merchantCount: number;
+    wood: number; clay: number; iron: number;
+    toVillage: { name: string; x: number; y: number };
+  }>;
+  shipmentsIn: Array<{
+    id: string; arrivesAt: string;
+    wood: number; clay: number; iron: number;
+    fromVillage: { name: string; x: number; y: number };
+  }>;
+}
+
+export interface OfferRow {
+  id: string;
+  offer: { wood: number; clay: number; iron: number };
+  ask: { wood: number; clay: number; iron: number };
+  village: { id: string; name: string; x: number; y: number };
+  ownerName: string;
+  mine: boolean;
+  createdAt: string;
+}
+
+export interface EventRow {
+  id: string;
+  type: string;
+  title: string;
+  status: string;
+  startsAt: string;
+  endsAt: string;
+  prizeWood: number;
+  prizeClay: number;
+  prizeIron: number;
+  standings: Array<{ playerId: string; name: string; score: number }>;
+  myScore: number;
+}
+
+export interface PublicProfile {
+  id: string;
+  name: string;
+  points: number;
+  villages: number;
+  alliance: { id: string; tag: string; name: string } | null;
+  rimmedCount: number;
+  badges: Array<{ kind: string; label: string; earnedAt: string }>;
+}
+
 export type SendCommandInput = {
   originVillageId: string;
   targetVillageId: string;

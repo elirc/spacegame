@@ -1,8 +1,17 @@
 import { useState } from "react";
-import { Alert, Pressable, ScrollView, Switch, Text, View } from "react-native";
+import { Alert, ScrollView, Switch, Text, TextInput, View } from "react-native";
 import { router } from "expo-router";
 import { COIN_COST } from "@warband/shared";
-import { useMe, useMintCoin, useRankings, useShareAttacks, useVillage } from "../../src/api/hooks";
+import {
+  useJoinWorld,
+  useMe,
+  useMintCoin,
+  usePlayerProfile,
+  useShareAttacks,
+  useSwitchWorld,
+  useVillage,
+  useWorlds,
+} from "../../src/api/hooks";
 import { api } from "../../src/api/client";
 import { useSession } from "../../src/stores/session";
 import { useGame } from "../../src/stores/game";
@@ -14,15 +23,20 @@ export default function ProfileScreen() {
   const { data: me } = useMe();
   const { activeVillageId } = useGame();
   const { data: village } = useVillage(activeVillageId);
-  const [rankTab, setRankTab] = useState<"players" | "alliances">("players");
-  const { data: rankings, fetchNextPage, hasNextPage } = useRankings(rankTab);
+  const { data: profile } = usePlayerProfile(me?.id ?? null);
+  const { data: worldsData } = useWorlds();
+  const joinWorld = useJoinWorld();
+  const switchWorld = useSwitchWorld();
   const shareAttacks = useShareAttacks();
   const mintCoin = useMintCoin(activeVillageId);
   const logout = useSession((s) => s.logout);
+  const resetGame = useGame((s) => s.reset);
+  const [joinName, setJoinName] = useState("");
+  const [error, setError] = useState<string | null>(null);
 
   if (!me) return null;
-  const rows = rankings?.pages.flatMap((p) => p.rankings) ?? [];
   const hasAcademy = (village?.buildings.ACADEMY ?? 0) >= 1;
+  const worlds = worldsData?.worlds ?? [];
 
   const confirmDelete = () =>
     Alert.alert(
@@ -39,7 +53,6 @@ export default function ProfileScreen() {
               await logout();
               router.replace("/(auth)/login");
             } catch (err) {
-              // do NOT pretend it worked — the account still exists
               Alert.alert(
                 "Deletion failed",
                 err instanceof Error ? err.message : "Please try again later.",
@@ -56,13 +69,22 @@ export default function ProfileScreen() {
         <Heading>👤 {me.name}</Heading>
         <Text style={{ color: colors.textDim }}>
           {me.points} points · {me.villages.length} village{me.villages.length === 1 ? "" : "s"}
-          {me.alliance ? ` · [${me.alliance.tag}]` : ""}
+          {me.alliance ? ` · [${me.alliance.tag}]` : ""} · {me.world.name} ({me.world.speed}x)
         </Text>
         {me.isProtected && (
           <Row style={{ marginTop: spacing.sm }}>
             <Text style={{ color: colors.green }}>🛡️ Beginner protection</Text>
             <Countdown to={me.protectionUntil} />
           </Row>
+        )}
+        {(profile?.badges.length ?? 0) > 0 && (
+          <View style={{ marginTop: spacing.sm }}>
+            {profile!.badges.map((b, i) => (
+              <Text key={i} style={{ color: colors.amber, fontSize: 13 }}>
+                {b.label}
+              </Text>
+            ))}
+          </View>
         )}
       </Card>
 
@@ -92,6 +114,70 @@ export default function ProfileScreen() {
       </Card>
 
       <Card>
+        <Heading>🌍 Worlds</Heading>
+        {error ? <Text style={{ color: colors.red, marginBottom: spacing.sm }}>{error}</Text> : null}
+        {worlds.map((w) => (
+          <Row key={w.id} style={{ marginBottom: spacing.sm }}>
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: w.active ? colors.blue : colors.text, fontWeight: "600" }}>
+                {w.name} {w.active ? "· playing here" : ""}
+              </Text>
+              <Text style={{ color: colors.textDim, fontSize: 11 }}>
+                {w.speed}x speed · {w.size}×{w.size} · {w.players} players · {w.status}
+              </Text>
+            </View>
+            {!w.active && w.joined && (
+              <Button
+                title="Switch"
+                loading={switchWorld.isPending}
+                onPress={() => {
+                  resetGame();
+                  switchWorld.mutate(w.id);
+                }}
+              />
+            )}
+          </Row>
+        ))}
+        {worlds.some((w) => !w.joined && w.status === "OPEN") && (
+          <View style={{ marginTop: spacing.sm }}>
+            <Text style={{ color: colors.textDim, fontSize: 12, marginBottom: 4 }}>
+              Join a new world (fresh village, fresh start):
+            </Text>
+            <Row style={{ gap: spacing.sm }}>
+              <TextInput
+                style={{
+                  backgroundColor: colors.cardAlt,
+                  color: colors.text,
+                  borderRadius: 6,
+                  padding: 8,
+                  flex: 1,
+                }}
+                placeholder="Commander name in that world"
+                placeholderTextColor={colors.textDim}
+                value={joinName}
+                onChangeText={setJoinName}
+              />
+              <Button
+                title="Join"
+                disabled={joinName.length < 3}
+                loading={joinWorld.isPending}
+                onPress={() => {
+                  setError(null);
+                  const target = worlds.find((w) => !w.joined && w.status === "OPEN");
+                  if (!target) return;
+                  resetGame();
+                  joinWorld.mutate(
+                    { worldId: target.id, playerName: joinName },
+                    { onError: (e) => setError(e instanceof Error ? e.message : "Failed") },
+                  );
+                }}
+              />
+            </Row>
+          </View>
+        )}
+      </Card>
+
+      <Card>
         <Row>
           <View style={{ flex: 1 }}>
             <Text style={{ color: colors.text, fontWeight: "600" }}>Share incoming attacks</Text>
@@ -105,38 +191,6 @@ export default function ProfileScreen() {
             trackColor={{ true: colors.blue, false: colors.border }}
           />
         </Row>
-      </Card>
-
-      <Card>
-        <Heading>🏆 Rankings</Heading>
-        <View style={{ flexDirection: "row", gap: spacing.sm, marginBottom: spacing.sm }}>
-          {(["players", "alliances"] as const).map((t) => (
-            <Pressable
-              key={t}
-              onPress={() => setRankTab(t)}
-              style={{
-                flex: 1,
-                backgroundColor: rankTab === t ? colors.blue : colors.cardAlt,
-                borderRadius: 8,
-                paddingVertical: 6,
-                alignItems: "center",
-              }}
-            >
-              <Text style={{ color: colors.text }}>{t === "players" ? "Players" : "Alliances"}</Text>
-            </Pressable>
-          ))}
-        </View>
-        {rows.map((r) => (
-          <Row key={r.id} style={{ marginBottom: 4 }}>
-            <Text style={{ color: r.name === me.name ? colors.blue : colors.text, flex: 1 }}>
-              {r.rank}. {rankTab === "alliances" ? `[${r.tag}] ` : ""}
-              {r.name}
-              {r.allianceTag ? ` [${r.allianceTag}]` : ""}
-            </Text>
-            <Text style={{ color: colors.textDim, fontVariant: ["tabular-nums"] }}>{r.points}</Text>
-          </Row>
-        ))}
-        {hasNextPage && <Button title="More" onPress={() => void fetchNextPage()} />}
       </Card>
 
       <Button

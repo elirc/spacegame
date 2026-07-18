@@ -20,6 +20,7 @@ import { createCommand, expelAllSupport } from "../services/commands";
 import { decideCapture, rollLoyaltyHit } from "../services/conquest";
 import { createReport } from "../services/reports";
 import { spawnPlayerVillage } from "../services/worldgen";
+import { recordEventProgress } from "../services/events";
 
 /** Side effects that must run only after the transaction commits. */
 interface Effects {
@@ -309,6 +310,20 @@ async function resolveArrival(commandId: string) {
       });
     }
 
+    // event progress: loot race + barbarian hunt
+    if (attackerPlayerId && battle.attackerWon) {
+      await recordEventProgress(
+        target.worldId,
+        attackerPlayerId,
+        "LOOT",
+        loot.wood + loot.clay + loot.iron,
+        tx,
+      );
+      if (target.playerId === null) {
+        await recordEventProgress(target.worldId, attackerPlayerId, "BARB_WIN", 1, tx);
+      }
+    }
+
     // conquest (Doc 03 §4)
     const survivingNobles = survivors.NOBLE ?? 0;
     const loyaltyHit = rollLoyaltyHit(Math.random());
@@ -484,6 +499,66 @@ async function resolveArrival(commandId: string) {
     return true;
   });
   if (resolved) await applyEffects(fx);
+}
+
+// ── trade.arrive / trade.return ──────────────────────────────────────────────
+
+export async function handleTradeArrive(shipmentId: string) {
+  const fx = newEffects();
+  const resolved = await gameTx(async (tx) => {
+    const claimed = await tx.tradeShipment.updateMany({
+      where: { id: shipmentId, status: "MARCHING" },
+      data: { status: "RETURNING" },
+    });
+    if (claimed.count === 0) return false;
+
+    const shipment = await tx.tradeShipment.findUniqueOrThrow({
+      where: { id: shipmentId },
+      include: {
+        fromVillage: { select: { id: true, name: true, playerId: true } },
+        toVillage: { select: { id: true, name: true, playerId: true } },
+      },
+    });
+    await depositResources(shipment.toVillageId, {
+      wood: shipment.wood,
+      clay: shipment.clay,
+      iron: shipment.iron,
+    }, tx);
+
+    // merchants walk home — same distance, same duration as the way out
+    const legMs = Math.max(1000, shipment.arrivesAt.getTime() - shipment.departedAt.getTime());
+    const returnsAt = new Date(Date.now() + legMs);
+    await tx.tradeShipment.update({
+      where: { id: shipmentId },
+      data: { arrivesAt: returnsAt },
+    });
+    fx.jobs.push({ name: "trade.return", entityId: shipmentId, delayMs: legMs });
+
+    if (shipment.toVillage.playerId) {
+      const report = await createReport(shipment.toVillage.playerId, "TRADE", {
+        kind: "delivery",
+        from: shipment.fromVillage.name,
+        to: shipment.toVillage.name,
+        wood: Math.floor(shipment.wood),
+        clay: Math.floor(shipment.clay),
+        iron: Math.floor(shipment.iron),
+        at: now().toISOString(),
+      }, tx);
+      fx.emits.push({ playerId: shipment.toVillage.playerId, event: "report:new", payload: { reportId: report.id, type: "TRADE" } });
+      fx.emits.push({ playerId: shipment.toVillage.playerId, event: "resources:sync", payload: { villageId: shipment.toVillageId } });
+    }
+    return true;
+  });
+  if (resolved) await applyEffects(fx);
+}
+
+export async function handleTradeReturn(shipmentId: string) {
+  await gameTx(async (tx) => {
+    await tx.tradeShipment.updateMany({
+      where: { id: shipmentId, status: "RETURNING" },
+      data: { status: "DONE" },
+    });
+  });
 }
 
 // ── command.return ───────────────────────────────────────────────────────────

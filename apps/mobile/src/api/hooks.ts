@@ -7,12 +7,17 @@ import {
 import { api } from "./client";
 import type {
   BuildOption,
+  EventRow,
   MapVillage,
+  MarketView,
   Me,
+  OfferRow,
+  PublicProfile,
   RankingRow,
   ReportRow,
   SendCommandInput,
   VillageView,
+  WorldRow,
 } from "./types";
 
 export const useMe = () =>
@@ -233,6 +238,132 @@ export const useAnswerInvite = () => {
     },
   });
 };
+
+// ── Worlds ───────────────────────────────────────────────────────────────────
+
+export const useWorlds = () =>
+  useQuery({ queryKey: ["worlds"], queryFn: () => api<{ worlds: WorldRow[] }>("/worlds") });
+
+export const useJoinWorld = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { worldId: string; playerName: string }) =>
+      api(`/worlds/${input.worldId}/join`, { method: "POST", body: { playerName: input.playerName } }),
+    onSuccess: () => void qc.clear(), // whole context changes worlds
+  });
+};
+
+export const useSwitchWorld = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (worldId: string) => api(`/worlds/${worldId}/switch`, { method: "POST", body: {} }),
+    onSuccess: () => void qc.clear(),
+  });
+};
+
+// ── Market / trading ─────────────────────────────────────────────────────────
+
+export const useMarket = (villageId: string | null) =>
+  useQuery({
+    queryKey: ["market", villageId],
+    queryFn: () => api<MarketView>(`/villages/${villageId}/market`),
+    enabled: !!villageId,
+    refetchInterval: 30_000,
+  });
+
+export const useMarketOffers = () =>
+  useInfiniteQuery({
+    queryKey: ["market-offers"],
+    queryFn: ({ pageParam }) =>
+      api<{ offers: OfferRow[]; nextCursor: string | null }>(
+        `/market/offers${pageParam ? `?cursor=${pageParam}` : ""}`,
+      ),
+    initialPageParam: "",
+    getNextPageParam: (last) => last.nextCursor,
+  });
+
+const invalidateMarket = (qc: ReturnType<typeof useQueryClient>) => {
+  void qc.invalidateQueries({ queryKey: ["market"] });
+  void qc.invalidateQueries({ queryKey: ["market-offers"] });
+  void qc.invalidateQueries({ queryKey: ["village"] });
+  void qc.invalidateQueries({ queryKey: ["villages"] });
+};
+
+export const useCreateOffer = (villageId: string | null) => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      offer: { wood: number; clay: number; iron: number };
+      ask: { wood: number; clay: number; iron: number };
+    }) => api(`/villages/${villageId}/market/offers`, { method: "POST", body: input }),
+    onSuccess: () => invalidateMarket(qc),
+  });
+};
+
+export const useCancelOffer = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (offerId: string) => api(`/market/offers/${offerId}`, { method: "DELETE" }),
+    onSuccess: () => invalidateMarket(qc),
+  });
+};
+
+export const useAcceptOffer = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { offerId: string; villageId: string }) =>
+      api(`/market/offers/${input.offerId}/accept`, {
+        method: "POST",
+        body: { villageId: input.villageId },
+      }),
+    onSuccess: () => invalidateMarket(qc),
+  });
+};
+
+export const useSendResources = (villageId: string | null) => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { targetVillageId: string; wood: number; clay: number; iron: number }) =>
+      api(`/villages/${villageId}/market/send`, { method: "POST", body: input }),
+    onSuccess: () => invalidateMarket(qc),
+  });
+};
+
+// ── Events / world chat / profiles ───────────────────────────────────────────
+
+export const useEvents = () =>
+  useQuery({
+    queryKey: ["events"],
+    queryFn: () => api<{ events: EventRow[] }>("/events"),
+    refetchInterval: 60_000,
+  });
+
+export const useWorldChat = () =>
+  useInfiniteQuery({
+    queryKey: ["world-chat"],
+    queryFn: ({ pageParam }) =>
+      api<{
+        messages: Array<{ id: string; body: string; createdAt: string; player: { id: string; name: string } }>;
+        nextCursor: string | null;
+      }>(`/world-chat${pageParam ? `?cursor=${pageParam}` : ""}`),
+    initialPageParam: "",
+    getNextPageParam: (last) => last.nextCursor,
+  });
+
+export const useSendWorldMessage = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: string) => api("/world-chat", { method: "POST", body: { body } }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["world-chat"] }),
+  });
+};
+
+export const usePlayerProfile = (id: string | null) =>
+  useQuery({
+    queryKey: ["player-profile", id],
+    queryFn: () => api<PublicProfile>(`/players/${id}`),
+    enabled: !!id,
+  });
 
 export const useShareAttacks = () => {
   const qc = useQueryClient();

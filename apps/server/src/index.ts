@@ -4,11 +4,14 @@ import { initSocket } from "./lib/socket";
 import { startWorkers } from "./workers";
 import { reconcile, startReconcileSweep } from "./reconcile";
 import { ensureWorld } from "./services/worldgen";
+import { ensureUpcomingEvents } from "./services/events";
 
 async function main() {
   const app = await buildApp();
 
   await ensureWorld();
+  // keep the public event cadence alive from the very first boot
+  await ensureUpcomingEvents().catch((err) => console.error("ensure events failed", err));
 
   // One process, two roles (Doc 01 §4): API + workers, split-ready
   startWorkers();

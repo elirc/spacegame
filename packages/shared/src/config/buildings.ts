@@ -65,6 +65,14 @@ export const BUILDINGS: Record<BuildingType, BuildingConfig> = {
     // SPEC-GAP: Barracks 1 requirement chosen
     requires: { BARRACKS: 1 },
   },
+  // Trading post. SPEC-GAP: market was v1.2 in the docs; values chosen.
+  MARKET: {
+    maxLevel: 15,
+    baseCost: { wood: 100, clay: 100, iron: 100 },
+    baseTimeSec: 2700,
+    basePoints: 5,
+    requires: { HQ: 3, WAREHOUSE: 2 },
+  },
   // Doc 03 §2.1 — max level 1, fixed cost, requires HQ 20 + Barracks 15
   ACADEMY: {
     maxLevel: 1,

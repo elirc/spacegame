@@ -2,9 +2,13 @@ import type { FastifyInstance } from "fastify";
 import {
   adminBanSchema,
   adminBroadcastSchema,
+  adminCreateEventSchema,
+  adminCreateWorldSchema,
   adminRenameSchema,
   adminResourceAdjustSchema,
 } from "@warband/shared";
+import { z } from "zod";
+import { createEvent } from "../services/events";
 import { gameTx, prisma } from "../lib/prisma";
 import { authenticate, requireAdmin } from "../plugins/auth";
 import { settleResources } from "../services/economy";
@@ -97,6 +101,52 @@ export function adminRoutes(app: FastifyInstance) {
       });
       await audit(req.userId, "adjust-resources", body);
       return reply.send({ ok: true });
+    } catch (err) {
+      return sendError(reply, err);
+    }
+  });
+
+  // Custom worlds: create with any speed/size, open/close registration
+  app.post("/admin/worlds", async (req, reply) => {
+    try {
+      const body = parse(adminCreateWorldSchema, req.body);
+      const world = await prisma.world.create({ data: body });
+      await audit(req.userId, "create-world", body);
+      return reply.code(201).send({ world });
+    } catch (err) {
+      return sendError(reply, err);
+    }
+  });
+
+  app.patch<{ Params: { id: string } }>("/admin/worlds/:id", async (req, reply) => {
+    try {
+      const body = parse(
+        z.object({ status: z.enum(["OPEN", "CLOSED", "ARCHIVED"]) }),
+        req.body,
+      );
+      await prisma.world.update({ where: { id: req.params.id }, data: { status: body.status } });
+      await audit(req.userId, "world-status", { worldId: req.params.id, ...body });
+      return reply.send({ ok: true });
+    } catch (err) {
+      return sendError(reply, err);
+    }
+  });
+
+  // Schedule a custom public event in a world
+  app.post<{ Params: { id: string } }>("/admin/worlds/:id/events", async (req, reply) => {
+    try {
+      const body = parse(adminCreateEventSchema, req.body);
+      const event = await createEvent({
+        worldId: req.params.id,
+        type: body.type,
+        startsInMinutes: body.startsInMinutes,
+        durationHours: body.durationHours,
+        prizeWood: body.prizeWood,
+        prizeClay: body.prizeClay,
+        prizeIron: body.prizeIron,
+      });
+      await audit(req.userId, "create-event", { worldId: req.params.id, ...body });
+      return reply.code(201).send({ event });
     } catch (err) {
       return sendError(reply, err);
     }

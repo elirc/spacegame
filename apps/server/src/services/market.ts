@@ -1,0 +1,257 @@
+import {
+  MERCHANT_CARRY,
+  MERCHANT_SPEED_MIN_PER_TILE,
+  merchantsForLevel,
+  merchantsNeeded,
+  tradeRatioOk,
+  travelTimeMs,
+} from "@warband/shared";
+import type { Tx } from "../lib/prisma";
+import { jobIdFor } from "../lib/queues";
+import { addMs, msUntil, now } from "../lib/time";
+import {
+  GameError,
+  depositResources,
+  settleResources,
+  spendResources,
+  type SettledVillage,
+} from "./economy";
+
+/** Merchants at home = market capacity − merchants out on any leg of a trip. */
+export async function availableMerchants(villageId: string, marketLevel: number, tx: Tx) {
+  const out = await tx.tradeShipment.aggregate({
+    where: { homeVillageId: villageId, status: { not: "DONE" } },
+    _sum: { merchantCount: true },
+  });
+  return merchantsForLevel(marketLevel) - (out._sum.merchantCount ?? 0);
+}
+
+/**
+ * Create a shipment row + deterministic job id. Caller schedules the job
+ * after commit. Travel uses merchant speed and world speed.
+ */
+async function createShipment(
+  tx: Tx,
+  params: {
+    from: SettledVillage;
+    to: { id: string; x: number; y: number };
+    homeVillageId: string;
+    merchantCount: number;
+    wood: number;
+    clay: number;
+    iron: number;
+  },
+) {
+  const travelMs = travelTimeMs(
+    { x: params.from.x, y: params.from.y },
+    { x: params.to.x, y: params.to.y },
+    MERCHANT_SPEED_MIN_PER_TILE,
+    params.from.worldSpeed,
+  );
+  const arrivesAt = addMs(now(), travelMs);
+  const shipment = await tx.tradeShipment.create({
+    data: {
+      fromVillageId: params.from.id,
+      toVillageId: params.to.id,
+      homeVillageId: params.homeVillageId,
+      merchantCount: params.merchantCount,
+      wood: params.wood,
+      clay: params.clay,
+      iron: params.iron,
+      arrivesAt,
+      jobId: "",
+    },
+  });
+  const jobId = jobIdFor("trade.arrive", shipment.id);
+  await tx.tradeShipment.update({ where: { id: shipment.id }, data: { jobId } });
+  return { shipment: { ...shipment, jobId }, delayMs: msUntil(arrivesAt) };
+}
+
+const requireMarket = (village: SettledVillage) => {
+  if (village.buildings.MARKET < 1) {
+    throw new GameError("REQUIREMENTS_UNMET", "This village has no Market");
+  }
+};
+
+/** Direct resource send (ally feeding, alliance coordination). */
+export async function sendResources(
+  tx: Tx,
+  params: {
+    playerId: string;
+    originVillageId: string;
+    targetVillageId: string;
+    wood: number;
+    clay: number;
+    iron: number;
+  },
+) {
+  const total = params.wood + params.clay + params.iron;
+  if (total <= 0) throw new GameError("BAD_AMOUNT", "Nothing to send");
+  if (params.originVillageId === params.targetVillageId) {
+    throw new GameError("BAD_TARGET", "Cannot send resources to the same village");
+  }
+
+  const origin = await settleResources(params.originVillageId, tx);
+  if (origin.playerId !== params.playerId) throw new GameError("FORBIDDEN", "Not your village");
+  requireMarket(origin);
+
+  const target = await tx.village.findUnique({
+    where: { id: params.targetVillageId },
+    select: { id: true, x: true, y: true, worldId: true, playerId: true },
+  });
+  if (!target || target.worldId !== origin.worldId) {
+    throw new GameError("BAD_TARGET", "Target village not found");
+  }
+  if (!target.playerId) throw new GameError("BAD_TARGET", "Barbarians don't accept deliveries");
+
+  const needed = merchantsNeeded(total);
+  const free = await availableMerchants(origin.id, origin.buildings.MARKET, tx);
+  if (needed > free) {
+    throw new GameError("NO_MERCHANTS", `Needs ${needed} merchants, ${free} available`);
+  }
+  await spendResources(origin.id, { wood: params.wood, clay: params.clay, iron: params.iron }, tx);
+  return createShipment(tx, {
+    from: origin,
+    to: target,
+    homeVillageId: origin.id,
+    merchantCount: needed,
+    wood: params.wood,
+    clay: params.clay,
+    iron: params.iron,
+  });
+}
+
+/** Create a public trade offer; the offered resources are escrowed immediately. */
+export async function createOffer(
+  tx: Tx,
+  params: {
+    playerId: string;
+    villageId: string;
+    offer: { wood: number; clay: number; iron: number };
+    ask: { wood: number; clay: number; iron: number };
+  },
+) {
+  const offerTotal = params.offer.wood + params.offer.clay + params.offer.iron;
+  const askTotal = params.ask.wood + params.ask.clay + params.ask.iron;
+  if (!tradeRatioOk(offerTotal, askTotal)) {
+    throw new GameError("BAD_RATIO", "Offer and ask must be within a 3:1 value ratio");
+  }
+
+  const village = await settleResources(params.villageId, tx);
+  if (village.playerId !== params.playerId) throw new GameError("FORBIDDEN", "Not your village");
+  requireMarket(village);
+
+  // escrow: offering merchants are reserved only when the offer is accepted,
+  // but the goods leave the warehouse now so they can't be double-spent
+  const needed = merchantsNeeded(offerTotal);
+  const free = await availableMerchants(village.id, village.buildings.MARKET, tx);
+  if (needed > free) {
+    throw new GameError("NO_MERCHANTS", `Needs ${needed} merchants, ${free} available`);
+  }
+  await spendResources(village.id, params.offer, tx);
+
+  return tx.tradeOffer.create({
+    data: {
+      worldId: village.worldId,
+      villageId: village.id,
+      offerWood: params.offer.wood,
+      offerClay: params.offer.clay,
+      offerIron: params.offer.iron,
+      askWood: params.ask.wood,
+      askClay: params.ask.clay,
+      askIron: params.ask.iron,
+    },
+  });
+}
+
+/** Cancel an open offer → escrow returns instantly (goods never left town). */
+export async function cancelOffer(tx: Tx, offerId: string, playerId: string) {
+  const offer = await tx.tradeOffer.findUnique({
+    where: { id: offerId },
+    include: { village: { select: { id: true, playerId: true } } },
+  });
+  if (!offer) throw new GameError("NOT_FOUND", "Offer not found");
+  if (offer.village.playerId !== playerId) throw new GameError("FORBIDDEN", "Not your offer");
+  const claimed = await tx.tradeOffer.updateMany({
+    where: { id: offerId, status: "OPEN" },
+    data: { status: "CANCELLED" },
+  });
+  if (claimed.count === 0) throw new GameError("ALREADY_RESOLVED", "Offer is no longer open");
+  await depositResources(
+    offer.villageId,
+    { wood: offer.offerWood, clay: offer.offerClay, iron: offer.offerIron },
+    tx,
+  );
+}
+
+/**
+ * Accept an offer: acceptor pays the ask (escrowed + shipped to the offerer),
+ * the offerer's escrowed goods ship to the acceptor. Two shipments, each
+ * carried by its own village's merchants.
+ */
+export async function acceptOffer(
+  tx: Tx,
+  params: { playerId: string; offerId: string; villageId: string },
+) {
+  // atomic claim FIRST — two accepts must not both ship
+  const claimed = await tx.tradeOffer.updateMany({
+    where: { id: params.offerId, status: "OPEN" },
+    data: { status: "ACCEPTED" },
+  });
+  if (claimed.count === 0) throw new GameError("ALREADY_RESOLVED", "Offer is no longer open");
+
+  const offer = await tx.tradeOffer.findUniqueOrThrow({
+    where: { id: params.offerId },
+    include: { village: { select: { id: true, x: true, y: true, playerId: true, worldId: true } } },
+  });
+  if (offer.villageId === params.villageId) {
+    throw new GameError("BAD_TARGET", "You cannot accept your own offer");
+  }
+
+  const acceptor = await settleResources(params.villageId, tx);
+  if (acceptor.playerId !== params.playerId) throw new GameError("FORBIDDEN", "Not your village");
+  if (acceptor.worldId !== offer.worldId) throw new GameError("BAD_TARGET", "Wrong world");
+  requireMarket(acceptor);
+
+  const askTotal = offer.askWood + offer.askClay + offer.askIron;
+  const neededAcceptor = merchantsNeeded(askTotal);
+  const freeAcceptor = await availableMerchants(acceptor.id, acceptor.buildings.MARKET, tx);
+  if (neededAcceptor > freeAcceptor) {
+    throw new GameError("NO_MERCHANTS", `Needs ${neededAcceptor} merchants, ${freeAcceptor} available`);
+  }
+  // acceptor pays the ask
+  await spendResources(
+    acceptor.id,
+    { wood: offer.askWood, clay: offer.askClay, iron: offer.askIron },
+    tx,
+  );
+  const payment = await createShipment(tx, {
+    from: acceptor,
+    to: { id: offer.village.id, x: offer.village.x, y: offer.village.y },
+    homeVillageId: acceptor.id,
+    merchantCount: neededAcceptor,
+    wood: offer.askWood,
+    clay: offer.askClay,
+    iron: offer.askIron,
+  });
+
+  // Offerer's escrowed goods ship out, carried by the offerer's merchants.
+  // Deliberately NOT gated on the offerer's free merchants: the goods must
+  // ship once accepted; an overcommit just blocks the offerer's NEW trades
+  // until these merchants return.
+  const offerer = await settleResources(offer.villageId, tx);
+  const offerTotal = offer.offerWood + offer.offerClay + offer.offerIron;
+  const goods = await createShipment(tx, {
+    from: offerer,
+    to: { id: acceptor.id, x: acceptor.x, y: acceptor.y },
+    homeVillageId: offerer.id,
+    merchantCount: merchantsNeeded(offerTotal),
+    wood: offer.offerWood,
+    clay: offer.offerClay,
+    iron: offer.offerIron,
+  });
+
+  return { payment, goods, offer };
+}
+
+export { MERCHANT_CARRY };

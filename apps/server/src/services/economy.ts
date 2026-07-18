@@ -45,7 +45,7 @@ const buildingLevels = (
 ): Record<BuildingType, number> => {
   const levels = {
     HQ: 0, TIMBER: 0, CLAY: 0, IRON: 0, FARM: 0,
-    WAREHOUSE: 0, BARRACKS: 0, WALL: 0, ACADEMY: 0,
+    WAREHOUSE: 0, BARRACKS: 0, WALL: 0, ACADEMY: 0, MARKET: 0,
   } as Record<BuildingType, number>;
   for (const row of rows) levels[row.type as BuildingType] = row.level;
   return levels;

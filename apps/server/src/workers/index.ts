@@ -5,8 +5,11 @@ import {
   handleBuildComplete,
   handleCommandArrive,
   handleCommandReturn,
+  handleTradeArrive,
+  handleTradeReturn,
   handleTrainComplete,
 } from "./handlers";
+import { handleEventEnd, handleEventStart } from "../services/events";
 
 /**
  * Single worker, concurrency 1 — deterministic same-tick ordering (Doc 01
@@ -27,6 +30,14 @@ export function startWorkers() {
           return handleCommandArrive(entityId);
         case "command.return":
           return handleCommandReturn(entityId);
+        case "trade.arrive":
+          return handleTradeArrive(entityId);
+        case "trade.return":
+          return handleTradeReturn(entityId);
+        case "event.start":
+          return handleEventStart(entityId).then(() => undefined);
+        case "event.end":
+          return handleEventEnd(entityId).then(() => undefined);
         default:
           console.warn("Unknown job", name);
       }

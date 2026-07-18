@@ -7,7 +7,11 @@ export type GameJobName =
   | "build.complete"
   | "train.complete"
   | "command.arrive"
-  | "command.return";
+  | "command.return"
+  | "trade.arrive"
+  | "trade.return"
+  | "event.start"
+  | "event.end";
 
 export interface GameJobData {
   /** BuildQueueItem / TrainQueueItem / Command id */

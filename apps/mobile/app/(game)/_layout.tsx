@@ -50,11 +50,13 @@ export default function GameLayout() {
         <Tabs.Screen name="map" options={{ title: "Map", tabBarIcon: icon("🗺️") }} />
         <Tabs.Screen name="reports/index" options={{ title: "Reports", tabBarIcon: icon("📜") }} />
         <Tabs.Screen name="alliance" options={{ title: "Alliance", tabBarIcon: icon("🛡️") }} />
+        <Tabs.Screen name="compete" options={{ title: "Compete", tabBarIcon: icon("🏆") }} />
         <Tabs.Screen name="profile" options={{ title: "Profile", tabBarIcon: icon("👤") }} />
         <Tabs.Screen name="reports/[id]" options={{ href: null }} />
         <Tabs.Screen name="village/buildings" options={{ href: null }} />
         <Tabs.Screen name="village/barracks" options={{ href: null }} />
         <Tabs.Screen name="village/rally" options={{ href: null }} />
+        <Tabs.Screen name="village/market" options={{ href: null }} />
       </Tabs>
     </View>
   );

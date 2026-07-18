@@ -14,6 +14,7 @@ import { scheduleGameJob } from "../lib/queues";
 import { emitToAlliance, emitToPlayer, refreshAllianceRoom } from "../lib/socket";
 import { pushToPlayer } from "../lib/push";
 import { addMs, now } from "../lib/time";
+import { isClean, makeRateLimiter } from "../lib/moderation";
 import { authenticate } from "../plugins/auth";
 import { GameError, settleResources } from "../services/economy";
 import { createCommand } from "../services/commands";
@@ -24,20 +25,8 @@ export const REJOIN_COOLDOWN_HOURS = 24;
 export const INVITE_EXPIRY_HOURS = 72;
 export const CREATE_COOLDOWN_DAYS = 7; // Doc 02 §10
 
-// SPEC-GAP: profanity denylist "simple v1" — minimal seed list
-const PROFANITY = ["fuck", "shit", "cunt", "nigger", "faggot"];
-const isClean = (s: string) => !PROFANITY.some((w) => s.toLowerCase().includes(w));
-
 // basic in-memory chat rate limit: 5 msgs / 10s (Doc 02 §7)
-const chatWindow = new Map<string, number[]>();
-const chatAllowed = (playerId: string) => {
-  const nowMs = Date.now();
-  const times = (chatWindow.get(playerId) ?? []).filter((t) => nowMs - t < 10_000);
-  if (times.length >= 5) return false;
-  times.push(nowMs);
-  chatWindow.set(playerId, times);
-  return true;
-};
+const chatAllowed = makeRateLimiter(5, 10_000);
 
 const loadMember = async (tx: Tx, playerId: string) =>
   tx.player.findUniqueOrThrow({

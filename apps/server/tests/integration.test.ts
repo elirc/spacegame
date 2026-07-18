@@ -46,7 +46,8 @@ async function makePlayer(name = `p${uniq()}`) {
   const res = await app.inject({
     method: "POST",
     url: "/auth/register",
-    payload: { email: `${name}@test.dev`, password: "password123", playerName: name },
+    // pin to the suite's world — other suites/runs may have created newer ones
+    payload: { email: `${name}@test.dev`, password: "password123", playerName: name, worldId },
   });
   expect(res.statusCode).toBe(201);
   const body = res.json();

@@ -5,8 +5,11 @@ import {
   handleBuildComplete,
   handleCommandArrive,
   handleCommandReturn,
+  handleTradeArrive,
+  handleTradeReturn,
   handleTrainComplete,
 } from "./workers/handlers";
+import { ensureUpcomingEvents, handleEventEnd, handleEventStart } from "./services/events";
 
 /**
  * Resolve everything whose completesAt/arrivesAt is in the past but is still
@@ -38,7 +41,35 @@ export async function resolveOverdue(graceMs = 0) {
     else await handleCommandArrive(cmd.id);
   }
 
-  return overdueBuilds.length + overdueTrains.length + overdueCommands.length;
+  const overdueShipments = await prisma.tradeShipment.findMany({
+    where: { status: { in: ["MARCHING", "RETURNING"] }, arrivesAt: { lte: cutoff } },
+    orderBy: { arrivesAt: "asc" },
+  });
+  for (const s of overdueShipments) {
+    if (s.status === "MARCHING") await handleTradeArrive(s.id);
+    else await handleTradeReturn(s.id);
+  }
+
+  const overdueEventStarts = await prisma.event.findMany({
+    where: { status: "SCHEDULED", startsAt: { lte: cutoff } },
+  });
+  for (const e of overdueEventStarts) await handleEventStart(e.id);
+  const overdueEventEnds = await prisma.event.findMany({
+    where: { status: "ACTIVE", endsAt: { lte: cutoff } },
+  });
+  for (const e of overdueEventEnds) await handleEventEnd(e.id);
+
+  // keep the public event cadence alive (idempotent)
+  await ensureUpcomingEvents().catch((err) => console.error("ensure events failed", err));
+
+  return (
+    overdueBuilds.length +
+    overdueTrains.length +
+    overdueCommands.length +
+    overdueShipments.length +
+    overdueEventStarts.length +
+    overdueEventEnds.length
+  );
 }
 
 /**
@@ -81,6 +112,24 @@ export async function reconcile() {
   for (const cmd of futureCommands) {
     const name = cmd.kind === "RETURN" ? "command.return" : "command.arrive";
     await scheduleGameJob(name, cmd.id, msUntil(cmd.arrivesAt));
+  }
+  const futureShipments = await prisma.tradeShipment.findMany({
+    where: { status: { in: ["MARCHING", "RETURNING"] }, arrivesAt: { gt: nowDate } },
+  });
+  for (const s of futureShipments) {
+    const name = s.status === "MARCHING" ? "trade.arrive" : "trade.return";
+    await scheduleGameJob(name, s.id, msUntil(s.arrivesAt));
+  }
+  const futureEvents = await prisma.event.findMany({
+    where: { status: { in: ["SCHEDULED", "ACTIVE"] } },
+  });
+  for (const e of futureEvents) {
+    if (e.status === "SCHEDULED" && e.startsAt > nowDate) {
+      await scheduleGameJob("event.start", e.id, msUntil(e.startsAt));
+    }
+    if (e.endsAt > nowDate) {
+      await scheduleGameJob("event.end", e.id, msUntil(e.endsAt));
+    }
   }
 
   if (total > 0) console.log(`reconciled ${total} overdue timer(s)`);

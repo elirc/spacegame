@@ -21,7 +21,20 @@ export function authRoutes(app: FastifyInstance) {
       const existing = await prisma.user.findUnique({ where: { email: body.email.toLowerCase() } });
       if (existing) throw new GameError("EMAIL_TAKEN", "Email already registered");
 
-      const world = await ensureWorld();
+      // explicit world choice, else newest open world (created if none exist)
+      let world;
+      if (body.worldId) {
+        world = await prisma.world.findUnique({ where: { id: body.worldId } });
+        if (!world || world.status !== "OPEN") {
+          throw new GameError("WORLD_CLOSED", "That world is not open for registration");
+        }
+      } else {
+        world =
+          (await prisma.world.findFirst({
+            where: { status: "OPEN" },
+            orderBy: { startedAt: "desc" },
+          })) ?? (await ensureWorld());
+      }
       const nameTaken = await prisma.player.findFirst({
         where: { worldId: world.id, name: body.playerName },
       });
@@ -60,6 +73,10 @@ export function authRoutes(app: FastifyInstance) {
         result = await register();
       }
 
+      await prisma.user.update({
+        where: { id: result.user.id },
+        data: { lastWorldId: world.id },
+      });
       return reply.code(201).send({
         ...tokenPair(result.user.id, result.user.role),
         player: {

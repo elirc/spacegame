@@ -9,7 +9,9 @@ import {
   useMe,
   useMyInvites,
   useSendAllianceMessage,
+  useSendWorldMessage,
   useWarRoom,
+  useWorldChat,
 } from "../../src/api/hooks";
 import { api } from "../../src/api/client";
 import { Countdown, useNow } from "../../src/components/Countdown";
@@ -21,9 +23,89 @@ type Tab = "chat" | "war" | "members";
 export default function AllianceScreen() {
   const { data: me, refetch: refetchMe } = useMe();
   const allianceId = me?.alliance?.id ?? null;
+  const [scope, setScope] = useState<"tribe" | "world">("tribe");
 
   if (!me) return null;
-  return allianceId ? <MemberView allianceId={allianceId} /> : <DirectoryView onJoined={() => void refetchMe()} />;
+  return (
+    <View style={{ flex: 1 }}>
+      <View style={{ flexDirection: "row", paddingHorizontal: spacing.md, paddingTop: spacing.md, gap: spacing.sm }}>
+        {(["tribe", "world"] as const).map((s) => (
+          <Pressable
+            key={s}
+            onPress={() => setScope(s)}
+            style={{
+              flex: 1,
+              backgroundColor: scope === s ? colors.cardAlt : "transparent",
+              borderRadius: 8,
+              paddingVertical: 6,
+              alignItems: "center",
+              borderWidth: 1,
+              borderColor: scope === s ? colors.blue : colors.border,
+            }}
+          >
+            <Text style={{ color: colors.text, fontWeight: "600" }}>
+              {s === "tribe" ? "🛡️ Tribe" : "🌍 World chat"}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+      {scope === "world" ? (
+        <WorldChatTab />
+      ) : allianceId ? (
+        <MemberView allianceId={allianceId} />
+      ) : (
+        <DirectoryView onJoined={() => void refetchMe()} />
+      )}
+    </View>
+  );
+}
+
+function WorldChatTab() {
+  const { data, fetchNextPage, hasNextPage } = useWorldChat();
+  const send = useSendWorldMessage();
+  const [text, setText] = useState("");
+  const messages = data?.pages.flatMap((p) => p.messages) ?? [];
+
+  return (
+    <View style={{ flex: 1, padding: spacing.md }}>
+      <FlatList
+        inverted
+        data={messages}
+        keyExtractor={(m) => m.id}
+        onEndReached={() => hasNextPage && void fetchNextPage()}
+        ListEmptyComponent={
+          <EmptyState title="A quiet world" body="Say hello to every player on this world." />
+        }
+        renderItem={({ item }) => (
+          <View style={{ marginBottom: spacing.sm }}>
+            <Text style={{ color: colors.green, fontSize: 12, fontWeight: "700" }}>
+              {item.player.name}{" "}
+              <Text style={{ color: colors.textDim, fontWeight: "400" }}>
+                {new Date(item.createdAt).toLocaleTimeString()}
+              </Text>
+            </Text>
+            <Text style={{ color: colors.text }}>{item.body}</Text>
+          </View>
+        )}
+      />
+      <Row style={{ gap: spacing.sm, marginTop: spacing.sm }}>
+        <TextInput
+          style={{ backgroundColor: colors.card, color: colors.text, borderRadius: 8, padding: 10, flex: 1 }}
+          placeholder="Message the whole world…"
+          placeholderTextColor={colors.textDim}
+          value={text}
+          onChangeText={setText}
+          maxLength={500}
+        />
+        <Button
+          title="Send"
+          disabled={!text.trim()}
+          loading={send.isPending}
+          onPress={() => send.mutate(text.trim(), { onSuccess: () => setText("") })}
+        />
+      </Row>
+    </View>
+  );
 }
 
 function DirectoryView({ onJoined }: { onJoined: () => void }) {

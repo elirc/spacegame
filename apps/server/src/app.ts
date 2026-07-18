@@ -6,6 +6,7 @@ import { villageRoutes } from "./routes/villages";
 import { commandRoutes } from "./routes/commands";
 import { miscRoutes } from "./routes/misc";
 import { allianceRoutes } from "./routes/alliances";
+import { communityRoutes } from "./routes/community";
 import { adminRoutes } from "./routes/admin";
 
 /** Build the Fastify app (no listen, no workers) — shared by boot and tests. */
@@ -20,6 +21,7 @@ export async function buildApp(options: { logger?: boolean } = {}) {
   await app.register(async (scope) => commandRoutes(scope));
   await app.register(async (scope) => miscRoutes(scope));
   await app.register(async (scope) => allianceRoutes(scope));
+  await app.register(async (scope) => communityRoutes(scope));
   await app.register(async (scope) => adminRoutes(scope));
 
   return app;

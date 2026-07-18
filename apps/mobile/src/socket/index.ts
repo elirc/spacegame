@@ -45,6 +45,7 @@ export function connectSocket(qc: QueryClient) {
     void qc.invalidateQueries({ queryKey: ["me"] });
   });
   socket.on("alliance:message", () => void qc.invalidateQueries({ queryKey: ["alliance-messages"] }));
+  socket.on("world:message", () => void qc.invalidateQueries({ queryKey: ["world-chat"] }));
   socket.on("alliance:incoming-attack", () => void qc.invalidateQueries({ queryKey: ["war-room"] }));
   socket.on("alliance:member-joined", () => void qc.invalidateQueries({ queryKey: ["alliance"] }));
   socket.on("alliance:member-left", () => void qc.invalidateQueries({ queryKey: ["alliance"] }));
