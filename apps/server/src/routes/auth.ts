@@ -1,0 +1,95 @@
+import argon2 from "argon2";
+import type { FastifyInstance } from "fastify";
+import { loginSchema, refreshSchema, registerSchema } from "@warband/shared";
+import { gameTx, prisma } from "../lib/prisma";
+import { signAccessToken, signRefreshToken, verifyRefreshToken } from "../lib/tokens";
+import { GameError } from "../services/economy";
+import { ensureWorld, spawnPlayerVillage } from "../services/worldgen";
+import { recomputePoints } from "../services/construction";
+import { parse, sendError } from "./helpers";
+
+const tokenPair = (userId: string, role: string) => ({
+  accessToken: signAccessToken(userId, role),
+  refreshToken: signRefreshToken(userId),
+});
+
+export function authRoutes(app: FastifyInstance) {
+  // Register → create account, spawn village, return JWT pair (Doc 01 §7.1)
+  app.post("/auth/register", async (req, reply) => {
+    try {
+      const body = parse(registerSchema, req.body);
+      const existing = await prisma.user.findUnique({ where: { email: body.email.toLowerCase() } });
+      if (existing) throw new GameError("EMAIL_TAKEN", "Email already registered");
+
+      const world = await ensureWorld();
+      const nameTaken = await prisma.player.findFirst({
+        where: { worldId: world.id, name: body.playerName },
+      });
+      if (nameTaken) throw new GameError("NAME_TAKEN", "Player name already taken");
+
+      const passwordHash = await argon2.hash(body.password);
+      const result = await gameTx(async (tx) => {
+        const user = await tx.user.create({
+          data: { email: body.email.toLowerCase(), passwordHash },
+        });
+        const player = await tx.player.create({
+          data: {
+            userId: user.id,
+            worldId: world.id,
+            name: body.playerName,
+            protectionUntil: new Date(), // set properly by spawnPlayerVillage
+          },
+        });
+        const village = await spawnPlayerVillage(tx, {
+          worldId: world.id,
+          playerId: player.id,
+          playerName: player.name,
+        });
+        await recomputePoints(village.id, tx);
+        return { user, player, village };
+      });
+
+      return reply.code(201).send({
+        ...tokenPair(result.user.id, result.user.role),
+        player: {
+          id: result.player.id,
+          name: result.player.name,
+          worldId: world.id,
+        },
+      });
+    } catch (err) {
+      return sendError(reply, err);
+    }
+  });
+
+  app.post("/auth/login", async (req, reply) => {
+    try {
+      const body = parse(loginSchema, req.body);
+      const user = await prisma.user.findUnique({ where: { email: body.email.toLowerCase() } });
+      if (!user || !(await argon2.verify(user.passwordHash, body.password))) {
+        return reply.code(401).send({ code: "BAD_CREDENTIALS", message: "Invalid email or password" });
+      }
+      if (user.bannedAt) {
+        return reply.code(403).send({ code: "BANNED", message: user.banReason ?? "Account banned" });
+      }
+      return reply.send(tokenPair(user.id, user.role));
+    } catch (err) {
+      return sendError(reply, err);
+    }
+  });
+
+  app.post("/auth/refresh", async (req, reply) => {
+    try {
+      const body = parse(refreshSchema, req.body);
+      const payload = verifyRefreshToken(body.refreshToken);
+      const user = await prisma.user.findUnique({ where: { id: payload.sub } });
+      if (!user || user.bannedAt) {
+        return reply.code(401).send({ code: "UNAUTHORIZED", message: "Invalid refresh token" });
+      }
+      return reply.send(tokenPair(user.id, user.role));
+    } catch (err) {
+      if (err instanceof GameError) return sendError(reply, err);
+      return reply.code(401).send({ code: "UNAUTHORIZED", message: "Invalid refresh token" });
+    }
+  });
+}

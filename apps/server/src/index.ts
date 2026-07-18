@@ -1,0 +1,28 @@
+import { buildApp } from "./app";
+import { env } from "./lib/env";
+import { initSocket } from "./lib/socket";
+import { startWorkers } from "./workers";
+import { reconcile } from "./reconcile";
+import { ensureWorld } from "./services/worldgen";
+
+async function main() {
+  const app = await buildApp();
+
+  await ensureWorld();
+
+  // One process, two roles (Doc 01 §4): API + workers, split-ready
+  startWorkers();
+
+  await app.listen({ port: env.PORT, host: env.HOST });
+  initSocket(app.server);
+
+  // Redis is a scheduler; Postgres is the truth (Doc 01 §10.6)
+  await reconcile();
+
+  console.log(`Warband server on :${env.PORT}`);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

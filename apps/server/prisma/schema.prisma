@@ -1,0 +1,247 @@
+// Warband schema — Doc 01 §5.2 verbatim, plus the documented deltas:
+//   Doc 02 §8  (alliance roles, invites, messages, share toggle, cooldown)
+//   Doc 03 §7  (loyaltyUpdatedAt, coinsMinted, rimmedCount)
+//   Doc 05 §1  (User.premiumUntil)  ·  Doc 05 §4 (admin role + audit log)
+// Static game config (unit stats, costs, formulas) lives ONLY in packages/shared.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id            String    @id @default(uuid())
+  email         String    @unique
+  passwordHash  String
+  expoPushToken String?
+  premiumUntil  DateTime? // Doc 05 §1 hook — nothing sells it yet
+  role          String    @default("USER") // USER | ADMIN (Doc 05 §4)
+  bannedAt      DateTime?
+  banReason     String?
+  createdAt     DateTime  @default(now())
+  players       Player[]
+}
+
+model World {
+  id        String     @id @default(uuid())
+  name      String
+  speed     Float      @default(1.0)
+  size      Int        @default(500)
+  startedAt DateTime   @default(now())
+  players   Player[]
+  villages  Village[]
+  alliances Alliance[]
+}
+
+model Player {
+  id              String    @id @default(uuid())
+  user            User      @relation(fields: [userId], references: [id])
+  userId          String
+  world           World     @relation(fields: [worldId], references: [id])
+  worldId         String
+  alliance        Alliance? @relation(fields: [allianceId], references: [id])
+  allianceId      String?
+  name            String
+  points          Int       @default(0)
+  protectionUntil DateTime
+  // Doc 02 §8
+  role                      String    @default("MEMBER") // LEADER | OFFICER | MEMBER
+  allianceJoinCooldownUntil DateTime?
+  shareIncomingAttacks      Boolean   @default(false)
+  lastAllianceCreatedAt     DateTime? // rate limit: 1 per 7 days (Doc 02 §10)
+  // Doc 03 §7
+  coinsMinted Int @default(0)
+  rimmedCount Int @default(0)
+  // Doc 04 §7 tutorial checklist progress (0 = not started, 5 = done)
+  tutorialStep Int @default(0)
+  villages         Village[]
+  reports          Report[]
+  allianceInvites  AllianceInvite[]
+  allianceMessages AllianceMessage[]
+
+  @@unique([userId, worldId])
+  @@unique([worldId, name])
+}
+
+model Village {
+  id                 String   @id @default(uuid())
+  world              World    @relation(fields: [worldId], references: [id])
+  worldId            String
+  player             Player?  @relation(fields: [playerId], references: [id])
+  playerId           String? // null = barbarian village
+  name               String
+  x                  Int
+  y                  Int
+  points             Int      @default(26)
+  loyalty            Int      @default(100)
+  loyaltyUpdatedAt   DateTime @default(now()) // Doc 03 §7
+  wood               Float    @default(500)
+  clay               Float    @default(500)
+  iron               Float    @default(400)
+  resourcesUpdatedAt DateTime @default(now())
+
+  buildings   Building[]
+  buildQueue  BuildQueueItem[]
+  trainQueue  TrainQueueItem[]
+  units       VillageUnit[]    @relation("garrison")
+  supportSent VillageUnit[]    @relation("supportOrigin")
+  commandsOut Command[]        @relation("origin")
+  commandsIn  Command[]        @relation("target")
+
+  @@unique([worldId, x, y])
+  @@index([worldId, playerId])
+}
+
+model Building {
+  id        String  @id @default(uuid())
+  village   Village @relation(fields: [villageId], references: [id])
+  villageId String
+  type      String // enum in shared config
+  level     Int    @default(0)
+
+  @@unique([villageId, type])
+}
+
+model BuildQueueItem {
+  id           String   @id @default(uuid())
+  village      Village  @relation(fields: [villageId], references: [id])
+  villageId    String
+  buildingType String
+  targetLevel  Int
+  startsAt     DateTime
+  completesAt  DateTime
+  jobId        String
+
+  @@index([villageId, completesAt])
+}
+
+model TrainQueueItem {
+  id          String   @id @default(uuid())
+  village     Village  @relation(fields: [villageId], references: [id])
+  villageId   String
+  unitType    String
+  count       Int
+  startsAt    DateTime @default(now())
+  completesAt DateTime
+  jobId       String
+
+  @@index([villageId, completesAt])
+}
+
+model VillageUnit {
+  id                   String   @id @default(uuid())
+  village              Village  @relation("garrison", fields: [villageId], references: [id])
+  villageId            String
+  unitType             String
+  count                Int
+  supportFromVillage   Village? @relation("supportOrigin", fields: [supportFromVillageId], references: [id])
+  supportFromVillageId String?
+
+  @@unique([villageId, unitType, supportFromVillageId])
+}
+
+model Command {
+  id              String   @id @default(uuid())
+  kind            String // ATTACK | SUPPORT | RETURN | SCOUT
+  originVillage   Village  @relation("origin", fields: [originVillageId], references: [id])
+  originVillageId String
+  targetVillage   Village  @relation("target", fields: [targetVillageId], references: [id])
+  targetVillageId String
+  // Doc 03 §4 delta: commands returning to a village lost meanwhile are destroyed
+  // on arrival — that rule needs the marching army's owner at creation time.
+  ownerPlayerId   String?
+  departedAt      DateTime @default(now())
+  arrivesAt       DateTime
+  status          String   @default("MARCHING") // MARCHING | RESOLVED | CANCELLED
+  lootWood        Float    @default(0)
+  lootClay        Float    @default(0)
+  lootIron        Float    @default(0)
+  jobId           String
+  units           CommandUnit[]
+
+  @@index([targetVillageId, status, arrivesAt])
+  @@index([originVillageId, status])
+}
+
+model CommandUnit {
+  id        String  @id @default(uuid())
+  command   Command @relation(fields: [commandId], references: [id])
+  commandId String
+  unitType  String
+  count     Int
+}
+
+model Report {
+  id        String   @id @default(uuid())
+  player    Player   @relation(fields: [playerId], references: [id])
+  playerId  String
+  type      String
+  payload   Json
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([playerId, createdAt(sort: Desc)])
+}
+
+model Alliance {
+  id          String   @id @default(uuid())
+  world       World    @relation(fields: [worldId], references: [id])
+  worldId     String
+  tag         String
+  name        String
+  description String   @default("")
+  createdAt   DateTime @default(now())
+  members     Player[]
+  invites     AllianceInvite[]
+  messages    AllianceMessage[]
+
+  @@unique([worldId, tag])
+}
+
+// Doc 02 §8
+model AllianceInvite {
+  id         String   @id @default(uuid())
+  alliance   Alliance @relation(fields: [allianceId], references: [id])
+  allianceId String
+  player     Player   @relation(fields: [playerId], references: [id])
+  playerId   String
+  kind       String // INVITE | APPLICATION
+  createdAt  DateTime @default(now())
+  expiresAt  DateTime
+
+  @@unique([allianceId, playerId])
+}
+
+model AllianceMessage {
+  id         String   @id @default(uuid())
+  alliance   Alliance @relation(fields: [allianceId], references: [id])
+  allianceId String
+  player     Player   @relation(fields: [playerId], references: [id])
+  playerId   String
+  body       String
+  deletedAt  DateTime?
+  createdAt  DateTime @default(now())
+
+  @@index([allianceId, createdAt(sort: Desc)])
+}
+
+// Doc 05 §4 — resource-adjust / ban actions must be audited
+model AdminAuditLog {
+  id        String   @id @default(uuid())
+  adminId   String
+  action    String
+  details   Json
+  createdAt DateTime @default(now())
+}
+
+// Doc 05 §3/§4 — broadcast news cards
+model NewsCard {
+  id        String   @id @default(uuid())
+  title     String
+  body      String
+  createdAt DateTime @default(now())
+}

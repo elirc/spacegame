@@ -1,0 +1,20 @@
+import "dotenv/config";
+
+const req = (name: string, fallback?: string): string => {
+  const v = process.env[name] ?? fallback;
+  if (v === undefined) throw new Error(`Missing env var ${name}`);
+  return v;
+};
+
+export const env = {
+  DATABASE_URL: req("DATABASE_URL", "postgresql://warband:warband@localhost:5432/warband"),
+  REDIS_URL: req("REDIS_URL", "redis://localhost:6379"),
+  JWT_SECRET: req("JWT_SECRET", "dev-secret-change-me"),
+  JWT_REFRESH_SECRET: req("JWT_REFRESH_SECRET", "dev-refresh-secret-change-me"),
+  PORT: parseInt(req("PORT", "3000"), 10),
+  HOST: req("HOST", "0.0.0.0"),
+  WORLD_NAME: req("WORLD_NAME", "World 1"),
+  WORLD_SPEED: parseFloat(req("WORLD_SPEED", "1.0")),
+  WORLD_SIZE: parseInt(req("WORLD_SIZE", "500"), 10),
+  NODE_ENV: process.env.NODE_ENV ?? "development",
+};

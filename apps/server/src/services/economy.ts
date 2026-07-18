@@ -1,0 +1,192 @@
+import {
+  farmCapacity,
+  productionPerHour,
+  settleLoyaltyValue,
+  settleResourceValue,
+  totalPop,
+  warehouseCapacity,
+  type BuildingType,
+  type Resources,
+  type UnitCounts,
+} from "@warband/shared";
+import type { Tx } from "../lib/prisma";
+import { hoursBetween, now } from "../lib/time";
+
+export class GameError extends Error {
+  constructor(
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export interface SettledVillage {
+  id: string;
+  worldId: string;
+  playerId: string | null;
+  name: string;
+  x: number;
+  y: number;
+  points: number;
+  loyalty: number;
+  wood: number;
+  clay: number;
+  iron: number;
+  resourcesUpdatedAt: Date;
+  worldSpeed: number;
+  buildings: Record<BuildingType, number>;
+}
+
+const buildingLevels = (
+  rows: Array<{ type: string; level: number }>,
+): Record<BuildingType, number> => {
+  const levels = {
+    HQ: 0, TIMBER: 0, CLAY: 0, IRON: 0, FARM: 0,
+    WAREHOUSE: 0, BARRACKS: 0, WALL: 0, ACADEMY: 0,
+  } as Record<BuildingType, number>;
+  for (const row of rows) levels[row.type as BuildingType] = row.level;
+  return levels;
+};
+
+/**
+ * THE single settlement helper (Doc 01 §6.2 / §10.1). Must be called inside a
+ * transaction. Row-locks the village (SELECT ... FOR UPDATE), lazily settles
+ * resources AND loyalty, writes them back, and returns the fresh state.
+ * Every read of village resources and every spend goes through here.
+ */
+export async function settleResources(villageId: string, tx: Tx): Promise<SettledVillage> {
+  const locked = await tx.$queryRaw<
+    Array<{
+      id: string; worldId: string; playerId: string | null; name: string;
+      x: number; y: number; points: number; loyalty: number;
+      loyaltyUpdatedAt: Date; wood: number; clay: number; iron: number;
+      resourcesUpdatedAt: Date;
+    }>
+  >`SELECT id, "worldId", "playerId", name, x, y, points, loyalty,
+           "loyaltyUpdatedAt", wood, clay, iron, "resourcesUpdatedAt"
+    FROM "Village" WHERE id = ${villageId} FOR UPDATE`;
+  const village = locked[0];
+  if (!village) throw new GameError("VILLAGE_NOT_FOUND", "Village not found");
+
+  const [world, buildings] = await Promise.all([
+    tx.world.findUniqueOrThrow({ where: { id: village.worldId }, select: { speed: true } }),
+    tx.building.findMany({ where: { villageId }, select: { type: true, level: true } }),
+  ]);
+  const levels = buildingLevels(buildings);
+
+  const at = now();
+  const hours = hoursBetween(village.resourcesUpdatedAt, at);
+  const cap = warehouseCapacity(levels.WAREHOUSE);
+  const wood = settleResourceValue(village.wood, productionPerHour(levels.TIMBER, world.speed), hours, cap);
+  const clay = settleResourceValue(village.clay, productionPerHour(levels.CLAY, world.speed), hours, cap);
+  const iron = settleResourceValue(village.iron, productionPerHour(levels.IRON, world.speed), hours, cap);
+
+  const loyaltyHours = hoursBetween(village.loyaltyUpdatedAt, at);
+  const loyalty = Math.floor(settleLoyaltyValue(village.loyalty, loyaltyHours, world.speed));
+
+  await tx.village.update({
+    where: { id: villageId },
+    data: { wood, clay, iron, resourcesUpdatedAt: at, loyalty, loyaltyUpdatedAt: at },
+  });
+
+  return {
+    id: village.id,
+    worldId: village.worldId,
+    playerId: village.playerId,
+    name: village.name,
+    x: village.x,
+    y: village.y,
+    points: village.points,
+    loyalty,
+    wood,
+    clay,
+    iron,
+    resourcesUpdatedAt: at,
+    worldSpeed: world.speed,
+    buildings: levels,
+  };
+}
+
+/**
+ * Settle, verify affordability, then decrement — the only way resources are
+ * ever spent (Doc 01 §10.1). Callers must already be inside gameTx.
+ */
+export async function spendResources(
+  villageId: string,
+  cost: Resources,
+  tx: Tx,
+): Promise<SettledVillage> {
+  const village = await settleResources(villageId, tx);
+  if (village.wood < cost.wood || village.clay < cost.clay || village.iron < cost.iron) {
+    throw new GameError("INSUFFICIENT_RESOURCES", "Not enough resources");
+  }
+  const wood = village.wood - cost.wood;
+  const clay = village.clay - cost.clay;
+  const iron = village.iron - cost.iron;
+  await tx.village.update({ where: { id: villageId }, data: { wood, clay, iron } });
+  return { ...village, wood, clay, iron };
+}
+
+/** Deposit resources (loot returns, refunds), capped at warehouse capacity. */
+export async function depositResources(
+  villageId: string,
+  amount: Resources,
+  tx: Tx,
+): Promise<SettledVillage> {
+  const village = await settleResources(villageId, tx);
+  const cap = warehouseCapacity(village.buildings.WAREHOUSE);
+  const wood = Math.min(cap, village.wood + Math.max(0, amount.wood));
+  const clay = Math.min(cap, village.clay + Math.max(0, amount.clay));
+  const iron = Math.min(cap, village.iron + Math.max(0, amount.iron));
+  await tx.village.update({ where: { id: villageId }, data: { wood, clay, iron } });
+  return { ...village, wood, clay, iron };
+}
+
+/**
+ * Population used by a village: garrisoned own troops + own troops marching or
+ * supporting elsewhere + training queue.
+ * SPEC-GAP: buildings consume no population (troops only).
+ */
+export async function usedPopulation(villageId: string, tx: Tx): Promise<number> {
+  const [garrison, marching, trainQueue] = await Promise.all([
+    // own troops at home + own support stationed elsewhere (origin = this village)
+    tx.villageUnit.findMany({
+      where: {
+        OR: [
+          { villageId, supportFromVillageId: null },
+          { supportFromVillageId: villageId },
+        ],
+      },
+      select: { unitType: true, count: true },
+    }),
+    // outbound commands own their units; RETURN commands belong to the village
+    // they are heading home to (targetVillageId)
+    tx.command.findMany({
+      where: {
+        status: "MARCHING",
+        OR: [
+          { originVillageId: villageId, kind: { not: "RETURN" } },
+          { targetVillageId: villageId, kind: "RETURN" },
+        ],
+      },
+      include: { units: true },
+    }),
+    tx.trainQueueItem.findMany({
+      where: { villageId },
+      select: { unitType: true, count: true },
+    }),
+  ]);
+
+  const counts: UnitCounts = {};
+  const add = (unitType: string, count: number) => {
+    counts[unitType as keyof UnitCounts] =
+      (counts[unitType as keyof UnitCounts] ?? 0) + count;
+  };
+  for (const u of garrison) add(u.unitType, u.count);
+  for (const cmd of marching) for (const u of cmd.units) add(u.unitType, u.count);
+  for (const t of trainQueue) add(t.unitType, t.count);
+  return totalPop(counts);
+}
+
+export const populationCap = (farmLevel: number) => farmCapacity(farmLevel);

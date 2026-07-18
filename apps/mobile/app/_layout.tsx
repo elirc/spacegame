@@ -1,0 +1,56 @@
+import { useEffect, useState } from "react";
+import { QueryClient, QueryClientProvider, focusManager } from "@tanstack/react-query";
+import { Stack } from "expo-router";
+import { StatusBar } from "expo-status-bar";
+import { AppState, type AppStateStatus, Platform, View } from "react-native";
+import { useSession } from "../src/stores/session";
+import { connectSocket, disconnectSocket } from "../src/socket";
+import { colors } from "../src/theme";
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: { retry: 1, refetchOnWindowFocus: true },
+  },
+});
+
+// TanStack Query refetch-on-focus for React Native
+function onAppStateChange(status: AppStateStatus) {
+  if (Platform.OS !== "web") focusManager.setFocused(status === "active");
+}
+
+export default function RootLayout() {
+  const { hydrate, hydrated, accessToken } = useSession();
+  const [socketReady, setSocketReady] = useState(false);
+
+  useEffect(() => {
+    void hydrate();
+    const sub = AppState.addEventListener("change", onAppStateChange);
+    return () => sub.remove();
+  }, [hydrate]);
+
+  useEffect(() => {
+    if (accessToken) {
+      connectSocket(queryClient);
+      setSocketReady(true);
+    } else {
+      disconnectSocket();
+      setSocketReady(false);
+    }
+    return () => disconnectSocket();
+  }, [accessToken]);
+  void socketReady;
+
+  if (!hydrated) return <View style={{ flex: 1, backgroundColor: colors.bg }} />;
+
+  return (
+    <QueryClientProvider client={queryClient}>
+      <StatusBar style="light" />
+      <Stack
+        screenOptions={{
+          headerShown: false,
+          contentStyle: { backgroundColor: colors.bg },
+        }}
+      />
+    </QueryClientProvider>
+  );
+}
