@@ -25,11 +25,12 @@ export const gameQueue = new Queue<GameJobData>(GAME_QUEUE, {
 });
 
 /**
- * Deterministic jobIds ("build:<itemId>") make re-scheduling idempotent:
- * startup reconciliation can blindly re-add jobs and BullMQ dedupes.
+ * Deterministic jobIds ("build.complete_<itemId>") make re-scheduling
+ * idempotent: startup reconciliation can blindly re-add jobs and BullMQ
+ * dedupes. (BullMQ forbids ":" in custom ids.)
  */
 export const jobIdFor = (name: GameJobName, entityId: string) =>
-  `${name}:${entityId}`;
+  `${name}_${entityId}`;
 
 export const scheduleGameJob = async (
   name: GameJobName,
