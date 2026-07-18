@@ -11,11 +11,11 @@ import {
 } from "@warband/shared";
 import { gameTx, prisma, type Tx } from "../lib/prisma";
 import { scheduleGameJob } from "../lib/queues";
-import { emitToAlliance, emitToPlayer } from "../lib/socket";
+import { emitToAlliance, emitToPlayer, refreshAllianceRoom } from "../lib/socket";
 import { pushToPlayer } from "../lib/push";
 import { addMs, now } from "../lib/time";
 import { authenticate } from "../plugins/auth";
-import { GameError } from "../services/economy";
+import { GameError, settleResources } from "../services/economy";
 import { createCommand } from "../services/commands";
 import { parse, sendError } from "./helpers";
 
@@ -79,6 +79,8 @@ async function expelMemberSupport(tx: Tx, playerId: string, allianceId: string) 
   });
   const jobs: Array<{ entityId: string; delayMs: number }> = [];
   for (const { villageId } of stacks) {
+    // row-lock the host village before mutating its garrison stacks
+    await settleResources(villageId, tx);
     // expel only this player's stacks: temporarily narrow via targeted expel
     const mine = await tx.villageUnit.findMany({
       where: { villageId, supportFromVillage: { playerId } },
@@ -184,6 +186,7 @@ export function allianceRoutes(app: FastifyInstance) {
         });
         return alliance;
       });
+      refreshAllianceRoom(req.playerId, null, alliance.id);
       return reply.code(201).send({ alliance });
     } catch (err) {
       return sendError(reply, err);
@@ -347,6 +350,7 @@ export function allianceRoutes(app: FastifyInstance) {
         await joinAlliance(tx, invite.playerId, invite.allianceId);
         return { playerId: invite.playerId, allianceId: invite.allianceId, name: invite.player.name };
       });
+      refreshAllianceRoom(joined.playerId, null, joined.allianceId);
       emitToAlliance(joined.allianceId, "alliance:member-joined", { playerId: joined.playerId, name: joined.name });
       emitToPlayer(joined.playerId, "alliance:joined", { allianceId: joined.allianceId });
       return reply.send({ ok: true });
@@ -401,6 +405,7 @@ export function allianceRoutes(app: FastifyInstance) {
           return expelMemberSupport(tx, target.id, req.params.id);
         });
         for (const j of jobs) await scheduleGameJob("command.return", j.entityId, j.delayMs);
+        refreshAllianceRoom(req.params.playerId, req.params.id, null);
         emitToAlliance(req.params.id, "alliance:member-left", { playerId: req.params.playerId });
         return reply.send({ ok: true });
       } catch (err) {
@@ -467,6 +472,7 @@ export function allianceRoutes(app: FastifyInstance) {
         return jobs;
       });
       for (const j of jobs) await scheduleGameJob("command.return", j.entityId, j.delayMs);
+      refreshAllianceRoom(req.playerId, req.params.id, null);
       emitToAlliance(req.params.id, "alliance:member-left", { playerId: req.playerId });
       return reply.send({ ok: true });
     } catch (err) {

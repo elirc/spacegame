@@ -2,7 +2,7 @@ import { buildApp } from "./app";
 import { env } from "./lib/env";
 import { initSocket } from "./lib/socket";
 import { startWorkers } from "./workers";
-import { reconcile } from "./reconcile";
+import { reconcile, startReconcileSweep } from "./reconcile";
 import { ensureWorld } from "./services/worldgen";
 
 async function main() {
@@ -18,6 +18,8 @@ async function main() {
 
   // Redis is a scheduler; Postgres is the truth (Doc 01 §10.6)
   await reconcile();
+  // safety net for the commit-then-schedule gap (lost jobs resolve within ~60s)
+  startReconcileSweep();
 
   console.log(`Warband server on :${env.PORT}`);
 }

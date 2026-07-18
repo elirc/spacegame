@@ -139,7 +139,12 @@ export function villageRoutes(app: FastifyInstance) {
     try {
       const body = parse(buildSchema, req.body);
       const result = await gameTx(async (tx) => {
-        const r = await queueBuild(req.params.id, body.type, req.premiumUntil, tx);
+        const r = await queueBuild(
+          req.params.id,
+          body.type,
+          { playerId: req.playerId, premiumUntil: req.premiumUntil },
+          tx,
+        );
         await onTutorialEvent(req.playerId, req.params.id, { kind: "build", buildingType: body.type }, tx);
         return r;
       });

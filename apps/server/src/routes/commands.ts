@@ -9,11 +9,28 @@ import { cancelCommand, recallSupport, sendCommand } from "../services/commands"
 import { onTutorialEvent } from "../services/tutorial";
 import { parse, sendError } from "./helpers";
 
+// Anti-bot rate limit (Doc 05 §4): sustained command spam gets soft-blocked.
+// 30 commands per rolling minute is far beyond any human farm cadence.
+const commandWindow = new Map<string, number[]>();
+const commandAllowed = (playerId: string) => {
+  const nowMs = Date.now();
+  const times = (commandWindow.get(playerId) ?? []).filter((t) => nowMs - t < 60_000);
+  if (times.length >= 30) return false;
+  times.push(nowMs);
+  commandWindow.set(playerId, times);
+  return true;
+};
+
 export function commandRoutes(app: FastifyInstance) {
   app.addHook("preHandler", authenticate);
 
   app.post("/commands", async (req, reply) => {
     try {
+      if (!commandAllowed(req.playerId)) {
+        return reply
+          .code(429)
+          .send({ code: "RATE_LIMITED", message: "Too many commands — slow down" });
+      }
       const body = parse(sendCommandSchema, req.body);
       const { result, defender } = await gameTx(async (tx) => {
         const result = await sendCommand(tx, {

@@ -4,6 +4,7 @@ import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { AppState, type AppStateStatus, Platform, View } from "react-native";
 import { useSession } from "../src/stores/session";
+import { useGame } from "../src/stores/game";
 import { connectSocket, disconnectSocket } from "../src/socket";
 import { colors } from "../src/theme";
 
@@ -35,6 +36,9 @@ export default function RootLayout() {
     } else {
       disconnectSocket();
       setSocketReady(false);
+      // isolate accounts: a later login must never see this account's cache
+      queryClient.clear();
+      useGame.getState().reset();
     }
     return () => disconnectSocket();
   }, [accessToken]);

@@ -28,26 +28,37 @@ export function authRoutes(app: FastifyInstance) {
       if (nameTaken) throw new GameError("NAME_TAKEN", "Player name already taken");
 
       const passwordHash = await argon2.hash(body.password);
-      const result = await gameTx(async (tx) => {
-        const user = await tx.user.create({
-          data: { email: body.email.toLowerCase(), passwordHash },
-        });
-        const player = await tx.player.create({
-          data: {
-            userId: user.id,
+      const register = () =>
+        gameTx(async (tx) => {
+          const user = await tx.user.create({
+            data: { email: body.email.toLowerCase(), passwordHash },
+          });
+          const player = await tx.player.create({
+            data: {
+              userId: user.id,
+              worldId: world.id,
+              name: body.playerName,
+              protectionUntil: new Date(), // set properly by spawnPlayerVillage
+            },
+          });
+          const village = await spawnPlayerVillage(tx, {
             worldId: world.id,
-            name: body.playerName,
-            protectionUntil: new Date(), // set properly by spawnPlayerVillage
-          },
+            playerId: player.id,
+            playerName: player.name,
+          });
+          await recomputePoints(village.id, tx);
+          return { user, player, village };
         });
-        const village = await spawnPlayerVillage(tx, {
-          worldId: world.id,
-          playerId: player.id,
-          playerName: player.name,
-        });
-        await recomputePoints(village.id, tx);
-        return { user, player, village };
-      });
+      // two simultaneous registrations can race for the same spawn tile
+      // (@@unique([worldId, x, y])) — retry once with a fresh roll
+      let result: Awaited<ReturnType<typeof register>>;
+      try {
+        result = await register();
+      } catch (err) {
+        const unique = (err as { code?: string }).code === "P2002";
+        if (!unique) throw err;
+        result = await register();
+      }
 
       return reply.code(201).send({
         ...tokenPair(result.user.id, result.user.role),

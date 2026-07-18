@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Integration suite — needs Postgres + Redis (docker compose up).
  * Skips itself cleanly when infra is down so `pnpm test` stays green anywhere.
  *
@@ -16,7 +16,7 @@ import { gameTx, prisma } from "../src/lib/prisma";
 import { redisConnection } from "../src/lib/redis";
 import { gameQueue } from "../src/lib/queues";
 import { GameError, settleResources, spendResources } from "../src/services/economy";
-import { queueBuild } from "../src/services/construction";
+import { cancelBuild, queueBuild } from "../src/services/construction";
 import { sendCommand } from "../src/services/commands";
 import { queueTrain } from "../src/services/training";
 import {
@@ -158,15 +158,34 @@ suite("economy (M2 gate)", () => {
     expect(village.wood).toBeLessThan(1000 - 300 * succeeded + 5);
   });
 
+  it("you cannot queue buildings in someone else's village", async () => {
+    const attacker = await makePlayer();
+    const victim = await makePlayer();
+    await setResources(victim.village.id, 5000, 5000, 5000);
+    const res = await app.inject({
+      method: "POST",
+      url: `/villages/${victim.village.id}/build`,
+      headers: attacker.auth,
+      payload: { type: "TIMBER" },
+    });
+    expect(res.statusCode).toBe(403);
+    expect(
+      await prisma.buildQueueItem.count({ where: { villageId: victim.village.id } }),
+    ).toBe(0);
+    // and the victim's resources were not spent
+    const v = await prisma.village.findUniqueOrThrow({ where: { id: victim.village.id } });
+    expect(v.wood).toBeGreaterThanOrEqual(5000);
+  });
+
   it("build queue: 2 slots for free players, costs deducted, worker levels up", async () => {
     const p = await makePlayer();
     await setResources(p.village.id, 5000, 5000, 5000);
 
-    const q1 = await gameTx((tx) => queueBuild(p.village.id, "TIMBER", null, tx));
-    const q2 = await gameTx((tx) => queueBuild(p.village.id, "CLAY", null, tx));
+    const q1 = await gameTx((tx) => queueBuild(p.village.id, "TIMBER", { playerId: p.playerId, premiumUntil: null }, tx));
+    const q2 = await gameTx((tx) => queueBuild(p.village.id, "CLAY", { playerId: p.playerId, premiumUntil: null }, tx));
     expect(q2.item.startsAt.getTime()).toBe(q1.item.completesAt.getTime()); // sequential
     await expect(
-      gameTx((tx) => queueBuild(p.village.id, "IRON", null, tx)),
+      gameTx((tx) => queueBuild(p.village.id, "IRON", { playerId: p.playerId, premiumUntil: null }, tx)),
     ).rejects.toMatchObject({ code: "QUEUE_FULL" });
 
     // force completion through the real worker handler
@@ -190,11 +209,63 @@ suite("economy (M2 gate)", () => {
     expect(village.points).toBeGreaterThan(26);
   });
 
+  it("cancelling a queued item: 90% refund, in-progress item keeps its clock, later same-type upgrades shift down with delta refund", async () => {
+    const p = await makePlayer();
+    await setBuilding(p.village.id, "WAREHOUSE", 10); // room for refunds
+    await setResources(p.village.id, 5000, 5000, 5000);
+
+    // queue TIMBER→2 then TIMBER→3
+    const q1 = await gameTx((tx) => queueBuild(p.village.id, "TIMBER", { playerId: p.playerId, premiumUntil: null }, tx));
+    const q2 = await gameTx((tx) => queueBuild(p.village.id, "TIMBER", { playerId: p.playerId, premiumUntil: null }, tx));
+    expect(q1.item.targetLevel).toBe(2);
+    expect(q2.item.targetLevel).toBe(3);
+    const q1CompletesAt = q1.item.completesAt.getTime();
+    const afterQueueing = (await prisma.village.findUniqueOrThrow({ where: { id: p.village.id } })).wood;
+
+    // cancel the SECOND item: the in-progress first item must keep its clock
+    await gameTx((tx) => cancelBuild(q2.item.id, p.playerId, tx));
+    const first = await prisma.buildQueueItem.findUniqueOrThrow({ where: { id: q1.item.id } });
+    expect(first.completesAt.getTime()).toBe(q1CompletesAt);
+    expect(first.targetLevel).toBe(2);
+    // 90% of the level-3 cost came back
+    const afterCancel = (await prisma.village.findUniqueOrThrow({ where: { id: p.village.id } })).wood;
+    expect(afterCancel).toBeGreaterThan(afterQueueing);
+
+    // re-queue →3, then cancel the FIRST (→2): survivor must shift down to →2
+    const q3 = await gameTx((tx) => queueBuild(p.village.id, "TIMBER", { playerId: p.playerId, premiumUntil: null }, tx));
+    expect(q3.item.targetLevel).toBe(3);
+    await gameTx((tx) => cancelBuild(q1.item.id, p.playerId, tx));
+    const survivor = await prisma.buildQueueItem.findUniqueOrThrow({ where: { id: q3.item.id } });
+    expect(survivor.targetLevel).toBe(2); // no level-skip from 1 → 3
+  });
+
+  it("loyalty regen survives frequent settles (anchor advances only by credited points)", async () => {
+    const p = await makePlayer();
+    // drop loyalty to 50 with the anchor 90 minutes in the past
+    await prisma.village.update({
+      where: { id: p.village.id },
+      data: { loyalty: 50, loyaltyUpdatedAt: new Date(Date.now() - 90 * 60_000) },
+    });
+    const v1 = await gameTx((tx) => settleResources(p.village.id, tx));
+    expect(v1.loyalty).toBe(51); // 1.5h × 1/hr → +1, keep the 0.5h remainder
+    const anchor1 = (await prisma.village.findUniqueOrThrow({ where: { id: p.village.id } }))
+      .loyaltyUpdatedAt.getTime();
+    // rapid re-settles must not eat the fractional 30 minutes of progress
+    await gameTx((tx) => settleResources(p.village.id, tx));
+    await gameTx((tx) => settleResources(p.village.id, tx));
+    const after = await prisma.village.findUniqueOrThrow({ where: { id: p.village.id } });
+    expect(after.loyalty).toBe(51);
+    expect(after.loyaltyUpdatedAt.getTime()).toBe(anchor1); // anchor untouched until the next whole point
+    // ~90 min ago + 60 min consumed → anchor sits ~30 min in the past
+    expect(Date.now() - anchor1).toBeGreaterThan(25 * 60_000);
+    expect(Date.now() - anchor1).toBeLessThan(35 * 60_000);
+  });
+
   it("insufficient resources rejects the queue request", async () => {
     const p = await makePlayer();
     await setResources(p.village.id, 0, 0, 0);
     await expect(
-      gameTx((tx) => queueBuild(p.village.id, "HQ", null, tx)),
+      gameTx((tx) => queueBuild(p.village.id, "HQ", { playerId: p.playerId, premiumUntil: null }, tx)),
     ).rejects.toMatchObject({ code: "INSUFFICIENT_RESOURCES" });
   });
 });
@@ -327,6 +398,37 @@ suite("military (M3 gate)", () => {
     ).rejects.toMatchObject({ code: "TARGET_PROTECTED" });
   });
 
+  it("TROOP-DUPE RACE: concurrent sends cannot march the same garrison twice", async () => {
+    const p = await makePlayer();
+    const barb = await prisma.village.findFirstOrThrow({ where: { worldId, playerId: null } });
+    await giveUnits(p.village.id, "AXE", 100);
+
+    const attempts = await Promise.allSettled(
+      Array.from({ length: 5 }, () =>
+        gameTx((tx) =>
+          sendCommand(tx, {
+            playerId: p.playerId,
+            originVillageId: p.village.id,
+            targetVillageId: barb.id,
+            kind: "ATTACK",
+            units: { AXE: 100 },
+          }),
+        ),
+      ),
+    );
+    const succeeded = attempts.filter((a) => a.status === "fulfilled").length;
+    expect(succeeded).toBe(1); // the other four must see an empty garrison
+
+    const marching = await prisma.commandUnit.aggregate({
+      where: {
+        unitType: "AXE",
+        command: { originVillageId: p.village.id, status: "MARCHING" },
+      },
+      _sum: { count: true },
+    });
+    expect(marching._sum.count ?? 0).toBe(100); // exactly what existed — no dupes
+  });
+
   it("training respects barracks requirement and farm cap", async () => {
     const p = await makePlayer();
     await setResources(p.village.id, 9000, 9000, 9000);
@@ -348,7 +450,7 @@ suite("world (M4 gate)", () => {
   it("startup reconciliation resolves overdue timers (Doc 01 §10.6)", async () => {
     const p = await makePlayer();
     await setResources(p.village.id, 5000, 5000, 5000);
-    const q = await gameTx((tx) => queueBuild(p.village.id, "TIMBER", null, tx));
+    const q = await gameTx((tx) => queueBuild(p.village.id, "TIMBER", { playerId: p.playerId, premiumUntil: null }, tx));
     // simulate a crash: job never scheduled, completesAt in the past
     await prisma.buildQueueItem.update({
       where: { id: q.item.id },

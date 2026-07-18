@@ -1,5 +1,7 @@
 import {
   farmCapacity,
+  LOYALTY_REGEN_PER_HOUR,
+  MAX_LOYALTY,
   productionPerHour,
   settleLoyaltyValue,
   settleResourceValue,
@@ -83,11 +85,27 @@ export async function settleResources(villageId: string, tx: Tx): Promise<Settle
   const iron = settleResourceValue(village.iron, productionPerHour(levels.IRON, world.speed), hours, cap);
 
   const loyaltyHours = hoursBetween(village.loyaltyUpdatedAt, at);
-  const loyalty = Math.floor(settleLoyaltyValue(village.loyalty, loyaltyHours, world.speed));
+  // Loyalty is an Int (0–100) but regenerates fractionally (+1/hr × speed).
+  // Only advance the anchor by the whole points actually credited — resetting
+  // it to `now` on every settle would discard sub-hour progress and freeze
+  // regen on any village that gets read more than once an hour.
+  const regenPerHour = LOYALTY_REGEN_PER_HOUR * world.speed;
+  let loyalty = village.loyalty;
+  let loyaltyAnchor = village.loyaltyUpdatedAt;
+  if (village.loyalty >= MAX_LOYALTY || regenPerHour <= 0) {
+    loyaltyAnchor = at;
+  } else {
+    loyalty = Math.floor(settleLoyaltyValue(village.loyalty, loyaltyHours, world.speed));
+    const gained = loyalty - village.loyalty;
+    loyaltyAnchor =
+      loyalty >= MAX_LOYALTY
+        ? at
+        : new Date(village.loyaltyUpdatedAt.getTime() + (gained / regenPerHour) * 3_600_000);
+  }
 
   await tx.village.update({
     where: { id: villageId },
-    data: { wood, clay, iron, resourcesUpdatedAt: at, loyalty, loyaltyUpdatedAt: at },
+    data: { wood, clay, iron, resourcesUpdatedAt: at, loyalty, loyaltyUpdatedAt: loyaltyAnchor },
   });
 
   return {

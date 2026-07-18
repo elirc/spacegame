@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { Redirect, Tabs } from "expo-router";
 import { Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSession } from "../../src/stores/session";
 import { useGame } from "../../src/stores/game";
 import { useVillages } from "../../src/api/hooks";
@@ -14,6 +15,7 @@ const icon = (emoji: string) => ({ color }: { color: string }) => (
 );
 
 export default function GameLayout() {
+  const insets = useSafeAreaInsets();
   const { accessToken, hydrated } = useSession();
   const { activeVillageId, setActiveVillage } = useGame();
   const { data } = useVillages();
@@ -32,8 +34,7 @@ export default function GameLayout() {
   if (hydrated && !accessToken) return <Redirect href="/(auth)/login" />;
 
   return (
-    <View style={{ flex: 1, backgroundColor: colors.bg }}>
-      <View style={{ height: 50 }} />
+    <View style={{ flex: 1, backgroundColor: colors.bg, paddingTop: insets.top }}>
       <IncomingBanner />
       <ResourceBar />
       <Tabs

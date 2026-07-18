@@ -8,7 +8,7 @@ import {
 import type { Tx } from "../lib/prisma";
 import { jobIdFor } from "../lib/queues";
 import { addMs, msUntil, now } from "../lib/time";
-import { GameError } from "./economy";
+import { GameError, settleResources } from "./economy";
 import { isProtected } from "./worldgen";
 
 export const CANCEL_WINDOW_MS = 60_000; // Doc 01 §7.1
@@ -90,11 +90,10 @@ export async function sendCommand(
     throw new GameError("BAD_TARGET", "Cannot target the origin village");
   }
 
-  const origin = await tx.village.findUnique({
-    where: { id: originVillageId },
-    select: { id: true, playerId: true, worldId: true, x: true, y: true },
-  });
-  if (!origin || origin.playerId !== playerId) {
+  // Row-lock the origin village (same serialization point as spending) so two
+  // concurrent sends cannot both read and march off with the same garrison.
+  const origin = await settleResources(originVillageId, tx);
+  if (origin.playerId !== playerId) {
     throw new GameError("FORBIDDEN", "Not your village");
   }
   const target = await tx.village.findUnique({
@@ -143,15 +142,11 @@ export async function sendCommand(
 
   await removeOwnUnits(originVillageId, units, tx);
 
-  const world = await tx.world.findUniqueOrThrow({
-    where: { id: origin.worldId },
-    select: { speed: true },
-  });
   const travelMs = travelTimeMs(
     { x: origin.x, y: origin.y },
     { x: target.x, y: target.y },
     slowestSpeed(units),
-    world.speed,
+    origin.worldSpeed,
   );
 
   return createCommand(tx, {
@@ -182,7 +177,14 @@ export async function cancelCommand(commandId: string, playerId: string, tx: Tx)
     throw new GameError("TOO_LATE", "Commands can only be cancelled within 60s of departure");
   }
 
-  await tx.command.update({ where: { id: commandId }, data: { status: "CANCELLED" } });
+  // atomic claim: a concurrent worker arrival or double-cancel must lose
+  const claimed = await tx.command.updateMany({
+    where: { id: commandId, status: "MARCHING" },
+    data: { status: "CANCELLED" },
+  });
+  if (claimed.count === 0) {
+    throw new GameError("ALREADY_RESOLVED", "Command already resolved");
+  }
   const units: UnitCounts = {};
   for (const u of command.units) units[u.unitType as UnitType] = u.count;
   const ret = await createCommand(tx, {
@@ -216,6 +218,8 @@ export async function recallSupport(
   if (!origin || origin.playerId !== params.playerId) {
     throw new GameError("FORBIDDEN", "Not your village");
   }
+  // lock the host village so a concurrent battle/recall can't double-spend stacks
+  const host = await settleResources(params.hostVillageId, tx);
   const stacks = await tx.villageUnit.findMany({
     where: { villageId: params.hostVillageId, supportFromVillageId: params.originVillageId },
   });
@@ -234,19 +238,11 @@ export async function recallSupport(
     throw new GameError("NOTHING_TO_RECALL", "No matching units to recall");
   }
 
-  const host = await tx.village.findUniqueOrThrow({
-    where: { id: params.hostVillageId },
-    select: { x: true, y: true, worldId: true },
-  });
-  const world = await tx.world.findUniqueOrThrow({
-    where: { id: host.worldId },
-    select: { speed: true },
-  });
   const travelMs = travelTimeMs(
     { x: host.x, y: host.y },
     { x: origin.x, y: origin.y },
     slowestSpeed(withdrawn),
-    world.speed,
+    host.worldSpeed,
   );
   return createCommand(tx, {
     kind: "RETURN",
@@ -263,6 +259,9 @@ export async function recallSupport(
  * and automatic expulsion on capture / kick / leave).
  */
 export async function expelAllSupport(tx: Tx, villageId: string) {
+  // lock the host village row; a no-op when the caller (battle worker) already
+  // holds it in this transaction
+  await settleResources(villageId, tx);
   const stacks = await tx.villageUnit.findMany({
     where: { villageId, supportFromVillageId: { not: null } },
     include: { supportFromVillage: { select: { id: true, playerId: true, x: true, y: true, worldId: true } } },

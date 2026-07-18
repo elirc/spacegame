@@ -26,6 +26,10 @@ export default function BuildingsScreen() {
           village.clay >= opt.cost.clay &&
           village.iron >= opt.cost.iron;
         const maxed = opt.targetLevel === null;
+        // cost above warehouse cap can never be saved up — different message
+        const overCapacity =
+          opt.cost !== null &&
+          Math.max(opt.cost.wood, opt.cost.clay, opt.cost.iron) > village.capacity;
         const disabled = maxed || !opt.requirementsMet || !affordable || queueFull;
         // Disabled CTAs must say why (Doc 04 §3.1)
         const reason = maxed
@@ -36,9 +40,11 @@ export default function BuildingsScreen() {
                 .join(", ")}`
             : queueFull
               ? "Queue full"
-              : !affordable
-                ? "Not enough resources"
-                : null;
+              : overCapacity
+                ? "Warehouse capacity too low"
+                : !affordable
+                  ? "Not enough resources"
+                  : null;
         return (
           <Card key={opt.type}>
             <Row>

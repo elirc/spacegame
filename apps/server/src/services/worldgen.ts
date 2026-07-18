@@ -1,4 +1,4 @@
-import { STARTING_BUILDINGS } from "@warband/shared";
+import { STARTING_BUILDINGS, villagePoints } from "@warband/shared";
 import { prisma, type Tx } from "../lib/prisma";
 import { env } from "../lib/env";
 import { now, addMs } from "../lib/time";
@@ -27,6 +27,18 @@ export async function createVillage(
     barbarian?: boolean;
   },
 ) {
+  // Fresh villages start with the standard level-1 set (= 26 points).
+  // SPEC-GAP: barbarian composition unspecified — modest random mines (1–6),
+  // small random spear garrison so early raids aren't always free.
+  const rand = (n: number) => Math.floor(Math.random() * n);
+  const levels = STARTING_BUILDINGS.map((type) => ({
+    type,
+    level:
+      params.barbarian && type !== "HQ"
+        ? 1 + rand(6)
+        : 1,
+  }));
+
   const village = await tx.village.create({
     data: {
       worldId: params.worldId,
@@ -34,27 +46,16 @@ export async function createVillage(
       name: params.name,
       x: params.x,
       y: params.y,
+      points: villagePoints(levels),
     },
   });
-  // Fresh villages start with the standard level-1 set (= 26 points)
   await tx.building.createMany({
-    data: STARTING_BUILDINGS.map((type) => ({ villageId: village.id, type, level: 1 })),
+    data: levels.map(({ type, level }) => ({ villageId: village.id, type, level })),
   });
-  if (params.barbarian) {
-    // SPEC-GAP: barbarian composition unspecified — modest random mines (1–6),
-    // small random spear/sword garrison so early raids aren't always free
-    const rand = (n: number) => Math.floor(Math.random() * n);
-    for (const type of ["TIMBER", "CLAY", "IRON", "WAREHOUSE", "FARM"]) {
-      await tx.building.updateMany({
-        where: { villageId: village.id, type },
-        data: { level: 1 + rand(6) },
-      });
-    }
-    if (Math.random() < 0.5) {
-      await tx.villageUnit.create({
-        data: { villageId: village.id, unitType: "SPEAR", count: 5 + rand(20), supportFromVillageId: null },
-      });
-    }
+  if (params.barbarian && Math.random() < 0.5) {
+    await tx.villageUnit.create({
+      data: { villageId: village.id, unitType: "SPEAR", count: 5 + rand(20), supportFromVillageId: null },
+    });
   }
   return village;
 }

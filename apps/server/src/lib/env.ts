@@ -18,3 +18,16 @@ export const env = {
   WORLD_SIZE: parseInt(req("WORLD_SIZE", "500"), 10),
   NODE_ENV: process.env.NODE_ENV ?? "development",
 };
+
+// A production deployment running on the well-known dev secrets would allow
+// anyone to forge tokens — refuse to boot instead.
+if (env.NODE_ENV === "production") {
+  if (
+    env.JWT_SECRET === "dev-secret-change-me" ||
+    env.JWT_REFRESH_SECRET === "dev-refresh-secret-change-me"
+  ) {
+    throw new Error(
+      "JWT_SECRET / JWT_REFRESH_SECRET must be set to real values in production",
+    );
+  }
+}

@@ -36,9 +36,14 @@ export default function ProfileScreen() {
           onPress: async () => {
             try {
               await api("/account", { method: "DELETE" });
-            } finally {
               await logout();
               router.replace("/(auth)/login");
+            } catch (err) {
+              // do NOT pretend it worked — the account still exists
+              Alert.alert(
+                "Deletion failed",
+                err instanceof Error ? err.message : "Please try again later.",
+              );
             }
           },
         },

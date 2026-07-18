@@ -13,6 +13,8 @@ interface GameState {
   setActiveVillage: (id: string) => void;
   rallyPrefill: RallyPrefill | null;
   setRallyPrefill: (p: RallyPrefill | null) => void;
+  /** wipe per-account state on logout so the next login starts clean */
+  reset: () => void;
 }
 
 export const useGame = create<GameState>((set) => ({
@@ -20,4 +22,5 @@ export const useGame = create<GameState>((set) => ({
   setActiveVillage: (id) => set({ activeVillageId: id }),
   rallyPrefill: null,
   setRallyPrefill: (p) => set({ rallyPrefill: p }),
+  reset: () => set({ activeVillageId: null, rallyPrefill: null }),
 }));

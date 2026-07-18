@@ -18,19 +18,22 @@ import { GameError, depositResources, settleResources, spendResources } from "./
 export async function queueBuild(
   villageId: string,
   type: BuildingType,
-  premiumUntil: Date | null,
+  requester: { playerId: string; premiumUntil: Date | null },
   tx: Tx,
 ) {
   const config = BUILDINGS[type];
   if (!config) throw new GameError("BAD_BUILDING", "Unknown building type");
 
   const village = await settleResources(villageId, tx);
+  if (village.playerId !== requester.playerId) {
+    throw new GameError("FORBIDDEN", "Not your village");
+  }
   const queue = await tx.buildQueueItem.findMany({
     where: { villageId },
     orderBy: { completesAt: "asc" },
   });
 
-  const slots = getQueueSlots({ premiumUntil });
+  const slots = getQueueSlots({ premiumUntil: requester.premiumUntil });
   if (queue.length >= slots) throw new GameError("QUEUE_FULL", "Build queue is full");
 
   // Target level accounts for upgrades already queued for this building
@@ -84,13 +87,9 @@ export async function cancelBuild(itemId: string, playerId: string, tx: Tx) {
 
   const cost = buildCostFor(item.buildingType as BuildingType, item.targetLevel);
   await tx.buildQueueItem.delete({ where: { id: itemId } });
-  await depositResources(
-    item.village.id,
-    { wood: cost.wood * 0.9, clay: cost.clay * 0.9, iron: cost.iron * 0.9 },
-    tx,
-  );
+  // 90% refund for the cancelled item itself (Doc 01 §6.3)
+  const refund = { wood: cost.wood * 0.9, clay: cost.clay * 0.9, iron: cost.iron * 0.9 };
 
-  // Re-time the remaining queue sequentially from now / previous completion
   const remaining = await tx.buildQueueItem.findMany({
     where: { villageId: item.village.id },
     orderBy: { completesAt: "asc" },
@@ -100,19 +99,44 @@ export async function cancelBuild(itemId: string, playerId: string, tx: Tx) {
   let cursor = at;
   const rescheduled: Array<{ id: string; jobId: string; delayMs: number }> = [];
   for (const q of remaining) {
+    // Later upgrades of the SAME building shift down one level (the cancelled
+    // level no longer exists beneath them); refund the price difference in
+    // full — it's a repricing, not a cancellation.
+    let targetLevel = q.targetLevel;
+    if (q.buildingType === item.buildingType && q.targetLevel > item.targetLevel) {
+      targetLevel = q.targetLevel - 1;
+      const oldCost = buildCostFor(q.buildingType as BuildingType, q.targetLevel);
+      const newCost = buildCostFor(q.buildingType as BuildingType, targetLevel);
+      refund.wood += oldCost.wood - newCost.wood;
+      refund.clay += oldCost.clay - newCost.clay;
+      refund.iron += oldCost.iron - newCost.iron;
+    }
     const durationSec = buildTimeSecFor(
       q.buildingType as BuildingType,
-      q.targetLevel,
+      targetLevel,
       village.buildings.HQ,
       village.worldSpeed,
     );
-    const startsAt = cursor;
+    // An item already under construction keeps its start time (progress is
+    // never reset by cancelling something behind it)
+    const startsAt = q.startsAt <= at ? q.startsAt : cursor;
     const completesAt = addMs(startsAt, durationSec * 1000);
     cursor = completesAt;
-    await tx.buildQueueItem.update({ where: { id: q.id }, data: { startsAt, completesAt } });
-    rescheduled.push({ id: q.id, jobId: q.jobId, delayMs: msUntil(completesAt) });
+
+    const changed =
+      targetLevel !== q.targetLevel ||
+      startsAt.getTime() !== q.startsAt.getTime() ||
+      completesAt.getTime() !== q.completesAt.getTime();
+    if (changed) {
+      await tx.buildQueueItem.update({
+        where: { id: q.id },
+        data: { startsAt, completesAt, targetLevel },
+      });
+      rescheduled.push({ id: q.id, jobId: q.jobId, delayMs: msUntil(completesAt) });
+    }
   }
 
+  await depositResources(item.village.id, refund, tx);
   return { removedJobId: item.jobId, rescheduled, villageId: item.village.id };
 }
 
@@ -139,17 +163,11 @@ export async function recomputePoints(villageId: string, tx: Tx) {
   );
   await tx.village.update({ where: { id: villageId }, data: { points } });
   if (village.playerId) {
-    const agg = await tx.village.aggregate({
-      where: { playerId: village.playerId },
-      _sum: { points: true },
-    });
-    // this village's new points may not be reflected in agg if not yet visible; recompute manually
     const villages = await tx.village.findMany({
       where: { playerId: village.playerId },
       select: { id: true, points: true },
     });
     const total = villages.reduce((s, v) => s + (v.id === villageId ? points : v.points), 0);
-    void agg;
     await tx.player.update({ where: { id: village.playerId }, data: { points: total } });
   }
   return points;

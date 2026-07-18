@@ -61,7 +61,7 @@ export default function ReportDetail() {
     attackerWon?: boolean;
     luck?: number;
     wallLevel?: number;
-    loyalty?: { hit: number; after: number; captured: boolean } | null;
+    loyalty?: { hit: number; after: number; captured: boolean } | number | null;
     loot?: { wood: number; clay: number; iron: number };
     attacker?: { sent?: Units; losses?: Units; survivors?: Units };
     defender?: { sent?: Units; losses?: Units; survivors?: Units };
@@ -108,7 +108,7 @@ export default function ReportDetail() {
             <Text style={{ color: colors.textDim, fontSize: 12 }}>
               Luck: {((p.luck ?? 0) * 100).toFixed(1)}% · Wall level {p.wallLevel}
             </Text>
-            {p.loyalty && (
+            {typeof p.loyalty === "object" && p.loyalty && (
               <Text style={{ color: colors.amber, marginTop: 4, fontWeight: "600" }}>
                 👑 Loyalty −{p.loyalty.hit} → {p.loyalty.after}
                 {p.loyalty.captured ? " — VILLAGE CAPTURED" : ""}
@@ -136,7 +136,9 @@ export default function ReportDetail() {
             <Text style={{ color: colors.text }}>
               🪵 {p.resources.wood} · 🧱 {p.resources.clay} · ⛏️ {p.resources.iron}
             </Text>
-            <Text style={{ color: colors.amber, marginTop: 4 }}>Loyalty: {p.loyalty as unknown as number ?? "?"}</Text>
+            <Text style={{ color: colors.amber, marginTop: 4 }}>
+              Loyalty: {typeof p.loyalty === "number" ? p.loyalty : "?"}
+            </Text>
           </Card>
           {p.units && Object.keys(p.units).length > 0 && (
             <Card>

@@ -46,3 +46,19 @@ export const emitToPlayer = (playerId: string, event: string, payload: unknown) 
 export const emitToAlliance = (allianceId: string, event: string, payload: unknown) => {
   io?.to(`alliance:${allianceId}`).emit(event, payload);
 };
+
+/**
+ * Keep a player's live sockets in the right alliance room when they join,
+ * leave, or are kicked mid-session (otherwise chat/war-room events keep
+ * flowing to the old room until they reconnect).
+ */
+export const refreshAllianceRoom = (
+  playerId: string,
+  oldAllianceId: string | null,
+  newAllianceId: string | null,
+) => {
+  if (!io) return;
+  const room = io.in(`player:${playerId}`);
+  if (oldAllianceId) room.socketsLeave(`alliance:${oldAllianceId}`);
+  if (newAllianceId) room.socketsJoin(`alliance:${newAllianceId}`);
+};
