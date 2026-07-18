@@ -8,3 +8,4 @@ dist/
 coverage/
 .DS_Store
 apps/server/prisma/migrations/**/README.md
+dump.rdb
